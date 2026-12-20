@@ -1,20 +1,14 @@
 /**
- * popup.js — lógica da interface.
+ * popup.js — lógica da interface (popup e painel lateral).
  *
- * Lê chrome.storage.local (preenchido pelo background), normaliza via os
- * módulos puros (AdataNormalize / AdataNotas / AdataExport, carregados como
- * <script> antes deste arquivo) e renderiza as três abas.
+ * Lê chrome.storage.local (preenchido pelo background), calcula tudo com os
+ * módulos puros (AdataNormalize / AdataNotas / AdataCaptura / AdataExport) e
+ * desenha as abas. Nenhuma conta mora aqui.
  *
- * TURMA ATIVA (v4.2): a turma é descoberta pelo `status` do catálogo
- * /sections — o módulo em curso é o único com `"open"`. Nem a URL da aba nem
- * a ordem das capturas servem: a rota da Adalove é `/academic-life` (sem uuid
- * nenhum) e a própria página busca o userdata de todas as turmas a cada
- * carregamento. O seletor do cabeçalho virou saída de emergência, escondido
- * quando só há um módulo capturado.
- *
- * Downloads são feitos com Blob + URL.createObjectURL + <a download>
- * temporário: dispensa a permissão "downloads" no manifest, o que reduz o
- * atrito na revisão da Chrome Web Store e a superfície de permissões.
+ * Duas fontes no storage, com donos diferentes de propósito:
+ *   capturas, secoes, historico, novidades → escritas pelo BACKGROUND;
+ *   preferencias                           → escrita só por ESTE arquivo.
+ * Assim uma captura chegando nunca desfaz uma escolha do aluno.
  */
 
 "use strict";
@@ -23,35 +17,49 @@
 // Estado
 // ---------------------------------------------------------------------------
 
+const PREFERENCIAS_PADRAO = {
+  simulacoes: {},    // turma → uuid → { valor, base } (ver restaurarSimulacao)
+  metas: {},         // turma → nota desejada
+  participacao: {},  // turma → faixa A–E
+  feitos: {},        // uuid → { valor, base } (ver estaFeito em normalize.js)
+  ocultas: [],       // turmas fora do seletor
+};
+
 const estado = {
-  capturas: {},         // storage cru: { [sectionUuid]: { rotulo, atividades, statusAluno, ultimaCaptura } }
+  capturas: {},         // { [sectionUuid]: { rotulo, atividades, statusAluno, ultimaCaptura } }
   secoes: {},           // catálogo /sections: uuid → { rotulo, status, data }
-  novidades: [],        // notas novas mostradas NESTA abertura do popup
-  turmaAtiva: null,     // sectionUuid em exibição; decidido uma vez por abertura
-  autoestudos: [],      // cards normalizados da turma ativa (AdataNormalize)
-  avaliacoes: [],       // avaliações normalizadas da turma ativa (AdataNotas)
-  enriquecidas: [],     // avaliações + link/descrição/eixo do card de instrução
-  simulacao: {},        // uuid → nota hipotética digitada pelo aluno
+  historico: null,      // { cra, modulos } de /student-record
+  novidades: [],        // notas novas mostradas NESTA abertura
+  preferencias: PREFERENCIAS_PADRAO,
+  turmaAtiva: null,     // decidida uma vez por abertura
+  autoestudos: [],      // cards normalizados da turma ativa
+  avaliacoes: [],       // avaliações normalizadas da turma ativa
+  enriquecidas: [],     // avaliações + link/descrição/eixo do card
+  simulacao: {},        // uuid → nota hipotética
+  // Filtros guardam o que foi DESMARCADO: um eixo ou tipo que só apareça na
+  // próxima captura já nasce marcado.
+  filtros: { eixos: new Set(), tipos: new Set(), semana: "" },
 };
 
 const $ = (id) => document.getElementById(id);
 
-/** Dados crus (brutos) da turma ativa; base de tudo que as abas mostram. */
+/** Cria um elemento: el("li", { className: "x" }, "texto", outroElemento). */
+function el(tag, props = {}, ...filhos) {
+  const no = Object.assign(document.createElement(tag), props);
+  no.append(...filhos);
+  return no;
+}
+
 function turmaAtual() {
   return estado.capturas[estado.turmaAtiva] || null;
 }
 
-/** Cards brutos da turma ativa. */
 function cardsDaTurma() {
   const turma = turmaAtual();
   return turma ? Object.values(turma.atividades || {}) : [];
 }
 
-/**
- * Nomes de exibição das categorias. A API classifica por `type`; a Adalove e a
- * ficha do aluno usam outro vocabulário para as MESMAS coisas, e é o
- * vocabulário do aluno que deve aparecer na tela.
- */
+/** A API classifica por `type`; a tela usa o vocabulário da ficha do aluno. */
 const NOME_CATEGORIA = {
   Ponderada: "Autoestudos",
   Artefato: "Projeto",
@@ -59,40 +67,99 @@ const NOME_CATEGORIA = {
   Outros: "Outros",
 };
 
-function formatarMedia(valor, casas = 2) {
-  return valor === null || valor === undefined
-    ? "—"
-    : valor.toFixed(casas).replace(".", ",");
-}
-
-/** Check-ins por dia de aula — aparece no texto explicativo da presença. */
 const CHECKINS_POR_DIA = 3;
+
+function formatarMedia(valor, casas = 2) {
+  return valor === null || valor === undefined ? "—" : valor.toFixed(casas).replace(".", ",");
+}
 
 /** "3 dias", "1 dia" — plural sem gambiarra de "(s)" na interface. */
 function plural(quantidade, singular, pluralPalavra) {
   return `${quantidade} ${quantidade === 1 ? singular : pluralPalavra}`;
 }
 
+function nomeDaSemana(semana) {
+  return Number.isFinite(semana) ? `Semana ${semana}` : "Sem semana";
+}
+
+/** Agrupa por semana preservando a ordem (as listas já chegam ordenadas). */
+function porSemana(itens) {
+  const grupos = new Map();
+  for (const item of itens) {
+    if (!grupos.has(item.semana)) grupos.set(item.semana, []);
+    grupos.get(item.semana).push(item);
+  }
+  return [...grupos.entries()];
+}
+
+function trilho(fracao) {
+  const preenchido = el("div");
+  preenchido.style.width = `${Math.max(0, Math.min(1, fracao)) * 100}%`;
+  return el("div", { className: "trilho" }, preenchido);
+}
+
+function salvarPreferencias() {
+  chrome.storage.local.set({ preferencias: estado.preferencias });
+}
+
 // ---------------------------------------------------------------------------
-// Abas
+// Abas, tema e painel lateral
 // ---------------------------------------------------------------------------
 
-const ABAS = ["resumo", "notas", "exportar"];
+const ABAS = ["resumo", "notas", "estudos", "evolucao", "exportar"];
+let abaAtiva = "resumo";
 
 function trocarAba(alvo) {
+  abaAtiva = alvo;
+  const semDados = !turmaAtual();
+  $("vazio-geral").classList.toggle("oculto", !semDados);
   for (const nome of ABAS) {
     const ehAtiva = nome === alvo;
     const botao = $(`aba-${nome}`);
-    botao.classList.toggle("ativa", ehAtiva);
     botao.setAttribute("aria-selected", String(ehAtiva));
-    $(`painel-${nome}`).classList.toggle("oculto", !ehAtiva);
+    botao.tabIndex = ehAtiva ? 0 : -1;
+    $(`painel-${nome}`).classList.toggle("oculto", !ehAtiva || semDados);
   }
-  // Cada aba rola do topo: manter a posição da aba anterior desorienta.
-  document.querySelector(".conteudo").scrollTop = 0;
 }
 
-for (const nome of ABAS) {
-  $(`aba-${nome}`).addEventListener("click", () => trocarAba(nome));
+ABAS.forEach((nome, indice) => {
+  const botao = $(`aba-${nome}`);
+  botao.addEventListener("click", () => {
+    trocarAba(nome);
+    document.querySelector(".conteudo").scrollTop = 0;
+  });
+  // Padrão de abas acessíveis: setas andam entre elas, Tab entra no conteúdo.
+  botao.addEventListener("keydown", (evento) => {
+    const passo = { ArrowRight: 1, ArrowLeft: -1 }[evento.key];
+    if (!passo) return;
+    const proxima = ABAS[(indice + passo + ABAS.length) % ABAS.length];
+    trocarAba(proxima);
+    $(`aba-${proxima}`).focus();
+  });
+});
+
+$("botao-tema").addEventListener("click", () => {
+  const raiz = document.documentElement;
+  raiz.dataset.tema = raiz.dataset.tema === "escuro" ? "claro" : "escuro";
+  localStorage.setItem("tema", raiz.dataset.tema);
+});
+
+/**
+ * O painel lateral fica aberto enquanto o aluno navega. sidePanel.open() só
+ * funciona dentro do clique, então o id da janela é buscado ANTES: um await
+ * no meio faria o Chrome considerar o gesto expirado.
+ */
+async function prepararPainelLateral() {
+  const jaEhPainel = document.documentElement.dataset.modo === "painel";
+  if (jaEhPainel || !chrome.sidePanel || !chrome.sidePanel.open) return;
+  const { id } = await chrome.windows.getCurrent();
+  $("botao-painel").classList.remove("oculto");
+  $("botao-painel").addEventListener("click", () => {
+    chrome.sidePanel.open({ windowId: id }).then(
+      () => window.close(),
+      (erro) => console.warn("[Adata] Painel lateral indisponível:", erro)
+    );
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -100,10 +167,6 @@ for (const nome of ABAS) {
 // ---------------------------------------------------------------------------
 
 function renderizarNovidades() {
-  const cartao = $("cartao-novidades");
-  const lista = $("lista-novidades");
-  lista.innerHTML = "";
-
   // Todas as turmas (a atual primeiro) e sem corte: como o aviso aparece uma
   // única vez, esconder uma nota seria perdê-la. Lista longa rola (popup.css).
   const daqui = (n) => n.turmaUuid === estado.turmaAtiva;
@@ -112,28 +175,14 @@ function renderizarNovidades() {
     ...estado.novidades.filter((n) => !daqui(n)),
   ];
 
-  cartao.classList.toggle("oculto", novidades.length === 0);
-  if (novidades.length === 0) return;
-
-  for (const novidade of novidades) {
-    const item = document.createElement("li");
-
-    const titulo = document.createElement("span");
-    titulo.className = "titulo-novidade";
-    titulo.textContent = novidade.titulo || "(sem título)";
-    titulo.title = novidade.titulo || "";
-    if (!daqui(novidade)) {
-      titulo.textContent += ` · ${rotuloDaTurma(novidade.turmaUuid)}`;
-      titulo.title = titulo.textContent;
-    }
-
-    const nota = document.createElement("span");
-    nota.className = "nota-novidade";
-    nota.textContent = formatarMedia(novidade.nota, 1);
-
-    item.append(titulo, nota);
-    lista.appendChild(item);
-  }
+  $("cartao-novidades").classList.toggle("oculto", novidades.length === 0);
+  $("lista-novidades").replaceChildren(
+    ...novidades.map((n) => {
+      const origem = daqui(n) ? "" : `, em ${rotuloDaTurma(n.turmaUuid)}`;
+      const titulo = `${n.titulo || "Sem título"}${origem}`;
+      return el("li", {}, el("span", { title: titulo }, titulo), el("strong", {}, formatarMedia(n.nota, 1)));
+    })
+  );
 }
 
 /**
@@ -155,204 +204,120 @@ function receberNovidades(pendentes) {
 }
 
 function renderizarFaixaDaNota() {
-  const cartao = $("cartao-nota");
-  // A faixa acompanha a simulação: é o ponto de digitar uma nota hipotética.
-  const simuladas = avaliacoesComSimulacao();
-  const faixa = AdataNotas.faixaDaNota(simuladas);
-
-  cartao.classList.toggle("oculto", !faixa);
+  const faixa = AdataNotas.faixaDaNota(avaliacoesComSimulacao());
+  $("cartao-nota").classList.toggle("oculto", !faixa);
   if (!faixa) return;
 
-  const fechada = faixa.pesoRestante <= 0;
-  $("nota-faixa").textContent = fechada
-    ? formatarMedia(faixa.pessimista)
-    : `${formatarMedia(faixa.pessimista)} – ${formatarMedia(faixa.otimista)}`;
-
-  // Barra 0–10: trecho sólido = garantido, trecho listrado = ainda em jogo.
-  $("faixa-garantida").style.width = `${(faixa.pessimista / 10) * 100}%`;
-  $("faixa-em-jogo").style.width = `${((faixa.otimista - faixa.pessimista) / 10) * 100}%`;
-
-  $("nota-detalhe").textContent = fechada
-    ? "Módulo fechado: todas as avaliações já têm nota."
-    : `${Math.round(faixa.percentualDefinido)}% da nota definida · ` +
-      `${formatarMedia(faixa.pontosEmJogo, 1)} pontos ainda em jogo`;
-
   $("nota-atual").textContent = formatarMedia(faixa.atual);
+  $("nota-minima").textContent = formatarMedia(faixa.pessimista);
+  $("nota-maxima").textContent = formatarMedia(faixa.otimista);
 
-  // Status oficial da Adalove (studentStatus), quando capturado.
-  const statusAluno = (turmaAtual() || {}).statusAluno;
-  $("nota-status").textContent =
-    statusAluno && statusAluno.studentStatus ? String(statusAluno.studentStatus) : "";
+  $("faixa-garantida").style.width = `${faixa.pessimista * 10}%`;
+  $("faixa-em-jogo").style.width = `${(faixa.otimista - faixa.pessimista) * 10}%`;
+  $("marcador-atual").classList.toggle("oculto", faixa.atual === null);
+  $("marcador-atual").style.left = `${(faixa.atual || 0) * 10}%`;
+  $("regua").setAttribute(
+    "aria-label",
+    `Entre ${formatarMedia(faixa.pessimista)} e ${formatarMedia(faixa.otimista)}`
+  );
+
+  const simulando = Object.keys(estado.simulacao).length > 0 ? "Com suas notas simuladas. " : "";
+  $("nota-detalhe").textContent =
+    simulando +
+    (faixa.pesoRestante <= 0
+      ? "Todas as avaliações têm nota."
+      : `${Math.round(faixa.percentualDefinido)}% da nota está definida e ` +
+        `${formatarMedia(faixa.pontosEmJogo, 1)} pontos ainda estão em jogo.`);
 }
 
 function renderizarFrequencia() {
-  const cartao = $("cartao-frequencia");
   const freq = AdataNotas.calcularFrequencia(cardsDaTurma());
-
-  cartao.classList.toggle("oculto", !freq);
+  $("cartao-frequencia").classList.toggle("oculto", !freq);
   if (!freq) return;
 
-  // Nível de risco pela fração da MARGEM já consumida, não pela presença
-  // absoluta: 95% de presença parece confortável, mas com limite de 20% pode
-  // ser três quartos da margem já gastos.
+  // Risco pela fração da MARGEM já consumida, não pela presença absoluta: 95%
+  // de presença parece confortável, mas com limite de 20% pode ser muito.
   const nivel =
     freq.estourou || freq.margemUsada >= 0.8 ? "risco" : freq.margemUsada >= 0.5 ? "alerta" : "ok";
 
-  // A frase é o cartão inteiro em uma linha. Tudo abaixo dela é detalhe de
-  // quem quiser conferir a conta.
-  const frase = $("freq-frase");
-  frase.className = `frase-destaque ${nivel}`;
-  frase.textContent = freq.estourou
-    ? `Você passou do limite: ${plural(freq.faltas, "falta", "faltas")} de ${freq.limite} permitidas`
+  $("freq-frase").className = `frase ${nivel}`;
+  $("freq-frase").textContent = freq.estourou
+    ? `Você passou do limite de ${freq.limite} faltas`
     : freq.restantes === 0
-      ? "Você está no limite — não pode perder mais nenhum check-in"
+      ? "Você não pode faltar a mais nenhum check-in"
       : `Você ainda pode perder ${plural(freq.restantes, "check-in", "check-ins")}`;
 
-  const barra = $("freq-barra");
-  barra.style.width = `${Math.round(freq.margemUsada * 100)}%`;
-  barra.className = `barra-preenchida ${nivel}`;
-
-  // 8,3 dias, não 8: arredondar para baixo esconderia um terço de dia de
-  // margem, e é justamente em dias que o aluno pensa.
-  $("freq-equivale").textContent = freq.estourou
-    ? ""
-    : `Isso equivale a ${formatarMedia(freq.diasRestantes, 1)} dias ` +
-      `(1 dia = ${CHECKINS_POR_DIA} check-ins)`;
-  $("freq-peso").textContent =
-    `Cada check-in vale ${formatarMedia(freq.valorCheckin, 2)}% da presença`;
-
-  $("freq-faltas").textContent = String(freq.faltas);
-  $("freq-limite").textContent = String(freq.limite);
-
-  const aviso = $("freq-aviso");
-  if (freq.estourou) {
-    aviso.textContent = "O limite do módulo é 20% de faltas.";
-  } else if (freq.margemUsada >= 0.8) {
-    aviso.textContent = "Atenção: sua margem de faltas está quase no fim.";
-  } else if (freq.margemUsada >= 0.5) {
-    aviso.textContent = `Você já usou ${Math.round(freq.margemUsada * 100)}% da margem de faltas.`;
-  } else {
-    aviso.textContent = "";
+  // Um quadro por falta permitida, em grupos de um dia de aula: a margem
+  // vira algo contável, em vez de uma porcentagem.
+  const quadros = $("freq-quadros");
+  quadros.className = `quadros ${nivel}`;
+  quadros.setAttribute("aria-label", `${freq.faltas} de ${freq.limite} faltas usadas`);
+  const dias = [];
+  for (let i = 0; i < freq.limite; i++) {
+    if (i % CHECKINS_POR_DIA === 0) dias.push(el("span"));
+    dias[dias.length - 1].append(el("i", { className: i < freq.faltas ? "usado" : "" }));
   }
-  aviso.className = `aviso ${nivel}` + (aviso.textContent === "" ? " oculto" : "");
-}
+  quadros.replaceChildren(...dias);
 
-/** Linha com rótulo, barra proporcional e valor — usada por composição e eixos. */
-function linhaComBarra(nome, subtitulo, fracao, valorTexto, temValor) {
-  const item = document.createElement("li");
-
-  const rotulo = document.createElement("span");
-  rotulo.className = "nome-linha";
-  rotulo.textContent = nome;
-  rotulo.title = nome;
-  if (subtitulo) {
-    const pequeno = document.createElement("small");
-    pequeno.textContent = subtitulo;
-    rotulo.appendChild(pequeno);
-  }
-
-  const trilho = document.createElement("div");
-  trilho.className = "trilho";
-  const preenchido = document.createElement("div");
-  preenchido.style.width = `${Math.max(0, Math.min(100, fracao * 100))}%`;
-  trilho.appendChild(preenchido);
-
-  const valor = document.createElement("span");
-  valor.className = `valor-linha${temValor ? "" : " vazio-valor"}`;
-  valor.textContent = valorTexto;
-
-  item.append(rotulo, trilho, valor);
-  return item;
+  $("freq-detalhe").textContent =
+    `${plural(freq.faltas, "falta", "faltas")} de ${freq.limite} permitidas.` +
+    (freq.estourou
+      ? ""
+      : ` Sobram ${formatarMedia(freq.diasRestantes, 1)} dias de aula, com ${CHECKINS_POR_DIA} check-ins cada.`);
 }
 
 function renderizarComposicao() {
   const composicao = AdataNotas.composicaoDaNota(avaliacoesComSimulacao());
-  const cartao = $("cartao-composicao");
-  const lista = $("lista-composicao");
-  lista.innerHTML = "";
+  $("cartao-composicao").classList.toggle("oculto", composicao.length === 0);
 
-  cartao.classList.toggle("oculto", composicao.length === 0);
-  if (composicao.length === 0) return;
-
-  for (const parte of composicao) {
-    const nome = NOME_CATEGORIA[parte.categoria] || parte.categoria;
-    const temNota = parte.media !== null;
-    // A barra mostra a NOTA (0–10), não o peso: o peso já está no subtítulo, e
-    // comparar desempenho entre categorias é a pergunta real.
-    lista.appendChild(
-      linhaComBarra(
-        nome,
-        `${Math.round(parte.percentual)}% da nota · ${parte.lancadas}/${parte.total}`,
-        temNota ? parte.media / 10 : 0,
-        temNota ? formatarMedia(parte.media, 1) : "—",
-        temNota
+  $("composicao-barra").replaceChildren(
+    ...composicao.map((parte) => {
+      const preenchido = el("i");
+      preenchido.style.width = `${(parte.media || 0) * 10}%`;
+      const bloco = el("div", {}, preenchido);
+      bloco.style.flex = `${parte.peso} 0 0`;
+      return bloco;
+    })
+  );
+  $("lista-composicao").replaceChildren(
+    ...composicao.map((parte) =>
+      el(
+        "li",
+        {},
+        el("strong", {}, NOME_CATEGORIA[parte.categoria] || parte.categoria),
+        el("span", { className: "lateral" },
+          `vale ${Math.round(parte.percentual)}%, ${parte.lancadas} de ${plural(parte.total, "nota", "notas")}`),
+        el("span", { className: "valor" }, formatarMedia(parte.media, 1))
       )
-    );
-  }
+    )
+  );
 }
 
-function renderizarEixos() {
-  const eixos = AdataNotas.desempenhoPorEixo(estado.enriquecidas);
-  const cartao = $("cartao-eixos");
-  const lista = $("lista-eixos");
-  lista.innerHTML = "";
-
-  // Com um eixo só não há comparação a fazer — o cartão viraria decoração.
-  cartao.classList.toggle("oculto", eixos.length < 2);
-  if (eixos.length < 2) return;
-
-  for (const eixo of eixos) {
-    lista.appendChild(
-      linhaComBarra(
-        eixo.eixo,
-        plural(eixo.quantidade, "nota", "notas"),
-        eixo.media / 10,
-        formatarMedia(eixo.media, 1),
-        true
-      )
-    );
-  }
-}
+const MAX_PENDENCIAS = 4;
 
 function renderizarPendencias() {
   const pendentes = AdataNotas.pendentes(estado.enriquecidas);
-  const cartao = $("cartao-pendencias");
-  const lista = $("lista-pendencias");
-  lista.innerHTML = "";
-
-  cartao.classList.toggle("oculto", pendentes.length === 0);
-  if (pendentes.length === 0) return;
-
+  $("cartao-pendencias").classList.toggle("oculto", pendentes.length === 0);
   $("contador-pendencias").textContent = String(pendentes.length);
-
-  // As cinco primeiras da ordem do módulo: a lista completa é a aba Notas.
-  for (const avaliacao of pendentes.slice(0, 5)) {
-    const item = document.createElement("li");
-
-    const semana = document.createElement("span");
-    semana.className = "badge";
-    semana.textContent = Number.isFinite(avaliacao.semana) ? `S${avaliacao.semana}` : "S?";
-
-    const titulo = document.createElement("span");
-    titulo.className = "item-titulo";
-    titulo.textContent = avaliacao.titulo || "(sem título)";
-    titulo.title = avaliacao.titulo || "";
-
-    const peso = document.createElement("span");
-    peso.className = "badge";
-    peso.textContent = `peso ${avaliacao.peso}`;
-
-    item.append(semana, titulo, peso);
-    lista.appendChild(item);
-  }
-
-  if (pendentes.length > 5) {
-    const resto = document.createElement("li");
-    resto.className = "sutil";
-    resto.textContent = `+ ${pendentes.length - 5} na aba Notas`;
-    lista.appendChild(resto);
-  }
+  // As de maior peso: são as que mais mexem na nota. A lista toda está em Notas.
+  const maiores = [...pendentes].sort((a, b) => b.peso - a.peso).slice(0, MAX_PENDENCIAS);
+  $("lista-pendencias").replaceChildren(
+    ...maiores.map((a) =>
+      el(
+        "li",
+        {},
+        el("span", { className: "titulo", title: a.titulo }, a.titulo || "Sem título"),
+        el("span", { className: "lateral" }, `peso ${a.peso}`)
+      )
+    )
+  );
 }
+
+$("botao-simular").addEventListener("click", () => {
+  trocarAba("notas");
+  const vazio = [...document.querySelectorAll(".item-nota")].find((campo) => campo.value === "");
+  if (vazio) vazio.focus();
+});
 
 // ---------------------------------------------------------------------------
 // Aba Notas
@@ -361,9 +326,7 @@ function renderizarPendencias() {
 /** Avaliações com as notas hipotéticas aplicadas, sem mutar as originais. */
 function avaliacoesComSimulacao() {
   return estado.avaliacoes.map((a) =>
-    Object.prototype.hasOwnProperty.call(estado.simulacao, a.uuid)
-      ? { ...a, nota: estado.simulacao[a.uuid] }
-      : a
+    a.uuid in estado.simulacao ? { ...a, nota: estado.simulacao[a.uuid] } : a
   );
 }
 
@@ -409,426 +372,410 @@ function lerNotaDoCampo(campo) {
 function renderizarMedias() {
   const simuladas = avaliacoesComSimulacao();
   const atual = AdataNotas.mediaAteOMomento(simuladas);
-  // A acumulada é o número que RESPONDE a simulação: ela pondera sobre o peso
-  // total do módulo, então sobe conforme o aluno preenche as notas que faltam
-  // e converge para a nota final. Sem ela na tela, simular mudava a "nota
-  // atual" mas não dizia em quanto o módulo ia fechar.
-  const acumulada = AdataNotas.mediaAcumulada(simuladas);
+  const simulando = Object.keys(estado.simulacao).length > 0;
 
+  $("simulador-titulo").textContent = simulando ? "Média simulada" : "Sua média";
+  $("simulador-titulo").classList.toggle("simulando", simulando);
   $("media-momento").textContent = formatarMedia(atual);
-  $("media-acumulada").textContent = formatarMedia(acumulada);
-
-  // A participação incide sobre a NOTA ATUAL, não sobre a acumulada.
-  // Aplicá-la sobre a acumulada produzia números sem sentido no meio do módulo
-  // (3,57 "com participação" em quem estava com 8,50).
+  $("media-acumulada").textContent = formatarMedia(AdataNotas.mediaAcumulada(simuladas));
+  // A participação incide sobre a NOTA ATUAL. Sobre a acumulada, o meio do
+  // módulo mostrava um número sem sentido (tudo que falta contava como zero).
   $("media-participacao").textContent = formatarMedia(
     AdataNotas.aplicarParticipacao(atual, $("faixa-participacao").value)
   );
 
-  // Com simulação em curso, o valor REAL fica embaixo de cada métrica: é o que
-  // deixa medir o efeito da hipótese ("5,05 → 9,19") sem ter que limpar tudo
-  // para lembrar de onde partiu. As TRÊS métricas ganham a linha, mesmo a de
-  // participação — se só duas tivessem, os números grandes desalinhariam.
-  const simulando = Object.keys(estado.simulacao).length > 0;
-  const atualReal = AdataNotas.mediaAteOMomento(estado.avaliacoes);
-  const mostrarAntes = (idCampo, valorReal) => {
-    const campo = $(idCampo);
-    campo.textContent = `real ${formatarMedia(valorReal)}`;
-    campo.classList.toggle("oculto", !simulando);
-  };
-  mostrarAntes("antes-momento", atualReal);
-  mostrarAntes("antes-acumulada", AdataNotas.mediaAcumulada(estado.avaliacoes));
-  mostrarAntes(
-    "antes-participacao",
-    AdataNotas.aplicarParticipacao(atualReal, $("faixa-participacao").value)
-  );
-
+  // O valor real ao lado deixa medir o efeito da hipótese sem limpar tudo.
+  $("antes-momento").textContent = `A real é ${formatarMedia(AdataNotas.mediaAteOMomento(estado.avaliacoes))}`;
+  $("antes-momento").classList.toggle("oculto", !simulando);
   $("botao-limpar-simulacao").classList.toggle("oculto", !simulando);
 }
 
 function renderizarMeta() {
-  const cartao = $("cartao-meta");
   const meta = parseFloat($("meta-nota").value);
+  $("meta-valor").textContent = formatarMedia(meta, 1);
   const resultado = AdataNotas.mediaNecessariaNoRestante(avaliacoesComSimulacao(), meta);
-
-  cartao.classList.toggle("oculto", !resultado);
+  $("cartao-meta").classList.toggle("oculto", !resultado);
   if (!resultado) return;
 
   const saida = $("meta-resultado");
-  saida.classList.remove("impossivel", "garantido");
-
   if (resultado.garantida) {
-    saida.textContent = "Já garantido — mesmo zerando o resto você fecha nessa média.";
-    saida.classList.add("garantido");
+    saida.className = "frase menor ok";
+    saida.textContent = "Já está garantido, mesmo zerando o resto.";
   } else if (!resultado.possivel) {
-    saida.textContent = `Precisaria de ${formatarMedia(resultado.necessaria)} no que falta — fora de alcance.`;
-    saida.classList.add("impossivel");
+    saida.className = "frase menor risco";
+    saida.textContent = "Não dá mais para chegar nessa nota.";
   } else {
-    saida.textContent = `Precisa de média ${formatarMedia(resultado.necessaria)} em tudo que ainda falta.`;
+    saida.className = "frase menor";
+    saida.textContent = `Você precisa de média ${formatarMedia(resultado.necessaria)} no que falta.`;
   }
 }
 
-function renderizarAvaliacoes() {
-  const lista = $("lista-avaliacoes");
-  lista.innerHTML = "";
-
-  // normalizarAvaliacoes já devolve ordenado por semana — a lista aparece na
-  // ordem do módulo, sem o aluno ter que caçar a atividade certa.
-  for (const avaliacao of estado.enriquecidas) {
-    const item = document.createElement("li");
-
-    const badgeSemana = document.createElement("span");
-    badgeSemana.className = "badge";
-    badgeSemana.textContent = Number.isFinite(avaliacao.semana) ? `S${avaliacao.semana}` : "S?";
-
-    const titulo = document.createElement("span");
-    titulo.className = "item-titulo";
-    titulo.textContent = avaliacao.titulo || "(sem título)";
-    // A descrição casada vai no tooltip: enunciado à mão sem inchar a lista.
-    titulo.title =
-      `${avaliacao.titulo} — ${avaliacao.eixo || "?"} · ` +
-      `${NOME_CATEGORIA[avaliacao.categoria] || avaliacao.categoria}, peso ${avaliacao.peso}` +
-      (avaliacao.descricao ? `\n\n${avaliacao.descricao.slice(0, 400)}` : "");
-
-    const badgePeso = document.createElement("span");
-    badgePeso.className = "badge";
-    badgePeso.textContent = `peso ${avaliacao.peso}`;
-
-    item.append(badgeSemana, titulo, badgePeso);
-    // Sem link clicável aqui de propósito: o único URL que a API expõe
-    // (basicActivityURL) aponta para o MATERIAL do autoestudo no site do
-    // Inteli, não para o card da ponderada — o card é rota interna da SPA
-    // sem URL pública. O material continua disponível nas exportações.
-
-    // Campo editável: valor real quando existe, vazio quando não lançada.
-    // Editar cria uma entrada em estado.simulacao (nunca muta a avaliação).
-    const campoNota = document.createElement("input");
-    campoNota.type = "text";
-    campoNota.inputMode = "decimal";
-    campoNota.maxLength = 4; // "10," é o maior texto válido no meio da digitação
-    campoNota.className = "item-nota";
-    campoNota.placeholder = avaliacao.nota === null ? "—" : "";
-    campoNota.title = "Digite uma nota hipotética para simular";
-    const simulada = Object.prototype.hasOwnProperty.call(estado.simulacao, avaliacao.uuid);
-    const notaExibida = simulada ? estado.simulacao[avaliacao.uuid] : avaliacao.nota;
-    campoNota.value = notaExibida === null ? "" : String(notaExibida).replace(".", ",");
-    campoNota.classList.toggle("nota-simulada", simulada);
-
-    campoNota.addEventListener("input", () => {
-      const valor = lerNotaDoCampo(campoNota);
-      if (valor !== null) {
-        estado.simulacao[avaliacao.uuid] = valor;
-      } else {
-        delete estado.simulacao[avaliacao.uuid]; // campo esvaziado = desfaz
-      }
-      campoNota.classList.toggle(
-        "nota-simulada",
-        Object.prototype.hasOwnProperty.call(estado.simulacao, avaliacao.uuid)
-      );
-      // A simulação é global: muda média, meta, faixa da nota e composição.
-      renderizarMedias();
-      renderizarMeta();
-      renderizarFaixaDaNota();
-      renderizarComposicao();
-    });
-
-    item.appendChild(campoNota);
-    lista.appendChild(item);
-  }
-
-  $("vazio-notas").classList.toggle("oculto", estado.avaliacoes.length > 0);
-}
-
-// --- Gráfico de evolução -----------------------------------------------------
-
-const SVG_NS = "http://www.w3.org/2000/svg";
-
-function elementoSVG(tag, atributos) {
-  const el = document.createElementNS(SVG_NS, tag);
-  for (const [nome, valor] of Object.entries(atributos)) el.setAttribute(nome, String(valor));
-  return el;
-}
-
-/**
- * Gráfico combinado, em SVG puro (sem lib — vanilla por requisito do
- * projeto e para não inchar a extensão):
- *   - BARRAS com gradiente: média ponderada das notas lançadas NAQUELA
- *     semana ("como foi a semana");
- *   - LINHA com pontos: média acumulada até cada semana ("como a média
- *     caminhou").
- *
- * Escala Y fixa 0–10: a régua de notas é essa; escala automática esconderia
- * a distância real até a média mínima. Eixo X categórico (slots com o mesmo
- * espaçamento, não proporcional ao nº da semana): barras precisam de
- * largura constante para ficarem legíveis.
- */
-function renderizarGrafico() {
-  const acumulada = AdataNotas.evolucaoPorSemana(estado.avaliacoes);
-  const daSemana = AdataNotas.mediasDaSemana(estado.avaliacoes);
-  const bloco = $("bloco-grafico");
-  // Com menos de 2 semanas não há evolução a mostrar; escondemos o bloco.
-  bloco.classList.toggle("oculto", acumulada.length < 2);
-  const caixa = $("grafico-evolucao");
-  caixa.innerHTML = "";
-  if (acumulada.length < 2) return;
-
-  const LARGURA = 348;
-  const ALTURA = 140;
-  const MARGEM = { esquerda: 24, direita: 6, topo: 14, base: 16 };
-  const larguraUtil = LARGURA - MARGEM.esquerda - MARGEM.direita;
-  const alturaUtil = ALTURA - MARGEM.topo - MARGEM.base;
-
-  // Slots categóricos: semana i ocupa o i-ésimo slot.
-  const slot = larguraUtil / daSemana.length;
-  const larguraBarra = Math.min(26, slot * 0.55);
-  const xCentro = (indice) => MARGEM.esquerda + slot * indice + slot / 2;
-  const y = (media) => MARGEM.topo + (1 - media / 10) * alturaUtil;
-
-  const svg = elementoSVG("svg", { viewBox: `0 0 ${LARGURA} ${ALTURA}`, role: "img" });
-
-  // Gradiente das barras (stop-color herda o accent via CSS custom property).
-  const defs = document.createElementNS(SVG_NS, "defs");
-  const gradiente = elementoSVG("linearGradient", { id: "adata-grad", x1: 0, y1: 0, x2: 0, y2: 1 });
-  gradiente.append(
-    elementoSVG("stop", { offset: "0%", class: "grad-topo" }),
-    elementoSVG("stop", { offset: "100%", class: "grad-base" })
-  );
-  defs.appendChild(gradiente);
-  svg.appendChild(defs);
-
-  // Grade horizontal discreta com rótulos (0, 5, 10) — menos linhas que a
-  // versão anterior, que empilhava cinco níveis num gráfico de 140px.
-  for (const nivel of [0, 5, 10]) {
-    svg.appendChild(
-      elementoSVG("line", {
-        class: "grade",
-        x1: MARGEM.esquerda, y1: y(nivel),
-        x2: LARGURA - MARGEM.direita, y2: y(nivel),
-      })
-    );
-    const rotulo = elementoSVG("text", { class: "rotulo", x: 2, y: y(nivel) + 3 });
-    rotulo.textContent = String(nivel);
-    svg.appendChild(rotulo);
-  }
-
-  // Barras: média da semana, topo arredondado. Os rótulos de valor são
-  // guardados e desenhados DEPOIS da linha — SVG pinta na ordem do DOM, e
-  // desenhá-los agora deixaria a linha da acumulada por cima, escondendo
-  // valores que caem perto dela.
-  const rotulosDeValor = [];
-  daSemana.forEach((ponto, indice) => {
-    const barra = elementoSVG("rect", {
-      class: "barra-grafico",
-      x: xCentro(indice) - larguraBarra / 2,
-      y: y(ponto.media),
-      width: larguraBarra,
-      height: Math.max(2, y(0) - y(ponto.media)),
-      rx: 4,
-    });
-    const dica = document.createElementNS(SVG_NS, "title");
-    dica.textContent = `Semana ${ponto.semana} — média da semana: ${formatarMedia(ponto.media)}`;
-    barra.appendChild(dica);
-    svg.appendChild(barra);
-
-    const valor = elementoSVG("text", {
-      class: "rotulo valor-barra",
-      x: xCentro(indice),
-      y: y(ponto.media) - 5,
-      "text-anchor": "middle",
-    });
-    valor.textContent = ponto.media.toFixed(1).replace(".", ",");
-    rotulosDeValor.push(valor);
-
-    const semana = elementoSVG("text", {
-      class: "rotulo",
-      x: xCentro(indice),
-      y: ALTURA - 3,
-      "text-anchor": "middle",
-    });
-    semana.textContent = `S${ponto.semana}`;
-    svg.appendChild(semana);
-  });
-
-  // Linha da acumulada por cima das barras, com pontos destacados.
-  svg.appendChild(
-    elementoSVG("polyline", {
-      class: "linha",
-      points: acumulada.map((p, i) => `${xCentro(i)},${y(p.media)}`).join(" "),
-    })
-  );
-  acumulada.forEach((ponto, indice) => {
-    const circulo = elementoSVG("circle", {
-      class: "ponto",
-      cx: xCentro(indice),
-      cy: y(ponto.media),
-      r: 3.5,
-    });
-    const dica = document.createElementNS(SVG_NS, "title");
-    dica.textContent = `Semana ${ponto.semana} — média acumulada: ${formatarMedia(ponto.media)}`;
-    circulo.appendChild(dica);
-    svg.appendChild(circulo);
-  });
-
-  // Rótulos de valor por último: ficam acima de tudo, e o halo (stroke da
-  // cor do cartão, via CSS paint-order) garante leitura mesmo cruzando a linha.
-  for (const rotulo of rotulosDeValor) svg.appendChild(rotulo);
-
-  caixa.appendChild(svg);
-
-  // Legenda em HTML (mais nítida que texto SVG em popup pequeno).
-  const legenda = document.createElement("div");
-  legenda.className = "legenda-grafico";
-  legenda.innerHTML =
-    '<span><i class="amostra-barra"></i>média da semana</span>' +
-    '<span><i class="amostra-linha"></i>média acumulada</span>';
-  caixa.appendChild(legenda);
-}
-
-$("faixa-participacao").addEventListener("change", renderizarMedias);
-$("meta-nota").addEventListener("change", renderizarMeta);
-
-$("botao-limpar-simulacao").addEventListener("click", () => {
-  estado.simulacao = {};
-  renderizarAvaliacoes();
+/** Tudo que reage a uma nota simulada. */
+function renderizarSimulacao() {
   renderizarMedias();
   renderizarMeta();
   renderizarFaixaDaNota();
   renderizarComposicao();
+}
+
+function aoDigitarNota(campo, avaliacao) {
+  const valor = lerNotaDoCampo(campo);
+  const salvas = (estado.preferencias.simulacoes[estado.turmaAtiva] ??= {});
+  // Campo vazio ou igual à nota real não é hipótese.
+  if (valor === null || valor === avaliacao.nota) {
+    delete estado.simulacao[avaliacao.uuid];
+    delete salvas[avaliacao.uuid];
+  } else {
+    estado.simulacao[avaliacao.uuid] = valor;
+    salvas[avaliacao.uuid] = { valor, base: avaliacao.nota };
+  }
+  campo.classList.toggle("simulada", avaliacao.uuid in estado.simulacao);
+  salvarPreferencias();
+  renderizarSimulacao();
+}
+
+function linhaDeAvaliacao(avaliacao) {
+  const simulada = avaliacao.uuid in estado.simulacao;
+  const nota = simulada ? estado.simulacao[avaliacao.uuid] : avaliacao.nota;
+  const campo = el("input", {
+    type: "text",
+    inputMode: "decimal",
+    maxLength: 4,
+    className: `item-nota${simulada ? " simulada" : ""}`,
+    placeholder: "—",
+    value: nota === null ? "" : String(nota).replace(".", ","),
+    ariaLabel: `Nota de ${avaliacao.titulo}`,
+  });
+  campo.dataset.uuid = avaliacao.uuid;
+  campo.addEventListener("input", () => aoDigitarNota(campo, avaliacao));
+  campo.addEventListener("focus", () => campo.select());
+  // Saiu com o campo vazio: volta a mostrar a nota real, se houver.
+  campo.addEventListener("blur", () => {
+    if (campo.value === "" && avaliacao.nota !== null) {
+      campo.value = String(avaliacao.nota).replace(".", ",");
+    }
+  });
+
+  const detalhe = `${NOME_CATEGORIA[avaliacao.categoria] || avaliacao.categoria}, ${avaliacao.eixo || "sem eixo"}`;
+  const dica = `${avaliacao.titulo}\n${detalhe}` +
+    (avaliacao.descricao ? `\n\n${avaliacao.descricao.slice(0, 400)}` : "");
+  return el(
+    "li",
+    {},
+    el("span", { className: "titulo", title: dica }, avaliacao.titulo || "Sem título"),
+    el("span", { className: "lateral" }, `peso ${avaliacao.peso}`),
+    campo
+  );
+}
+
+function renderizarAvaliacoes() {
+  // Uma captura pode chegar no meio da digitação: guardamos o foco.
+  const emFoco = document.activeElement && document.activeElement.dataset.uuid;
+
+  $("vazio-notas").classList.toggle("oculto", estado.avaliacoes.length > 0);
+  $("notas-colunas").classList.toggle("oculto", estado.avaliacoes.length === 0);
+  $("lista-avaliacoes").replaceChildren(
+    ...porSemana(estado.enriquecidas).map(([semana, itens]) =>
+      el("section", { className: "semana" },
+        el("h3", {}, nomeDaSemana(semana)),
+        el("ul", {}, ...itens.map(linhaDeAvaliacao)))
+    )
+  );
+
+  if (emFoco) {
+    const campo = [...document.querySelectorAll(".item-nota")].find((c) => c.dataset.uuid === emFoco);
+    if (campo) campo.focus();
+  }
+}
+
+$("faixa-participacao").addEventListener("change", (evento) => {
+  estado.preferencias.participacao[estado.turmaAtiva] = evento.target.value;
+  salvarPreferencias();
+  renderizarMedias();
 });
+
+$("meta-nota").addEventListener("input", (evento) => {
+  estado.preferencias.metas[estado.turmaAtiva] = parseFloat(evento.target.value);
+  salvarPreferencias();
+  renderizarMeta();
+});
+
+$("botao-limpar-simulacao").addEventListener("click", () => {
+  estado.simulacao = {};
+  delete estado.preferencias.simulacoes[estado.turmaAtiva];
+  salvarPreferencias();
+  renderizarAvaliacoes();
+  renderizarSimulacao();
+});
+
+// ---------------------------------------------------------------------------
+// Aba Estudos
+// ---------------------------------------------------------------------------
+
+/** Regra em normalize.js: a marca vale até o card mudar de coluna na Adalove. */
+function estaFeito(atividade) {
+  return AdataNormalize.estaFeito(
+    atividade.bruto.status,
+    estado.preferencias.feitos[atividade.uuid]
+  );
+}
+
+function linhaDeEstudo(atividade) {
+  const feito = estaFeito(atividade);
+  const caixa = el("input", { type: "checkbox", checked: feito });
+  const linha = el(
+    "li",
+    { className: feito ? "feito" : "" },
+    el("label", {}, caixa,
+      el("span", { className: "titulo", title: `${atividade.titulo}\n${atividade.eixo}` }, atividade.titulo || "Sem título")),
+    el("span", { className: "lateral" }, atividade.tipo === "Autoestudo" ? atividade.eixo : atividade.tipo)
+  );
+  // Só http(s): o link vem da API e não deve poder executar nada.
+  if (/^https?:\/\//i.test(atividade.link)) {
+    linha.append(el("a", { href: atividade.link, target: "_blank", rel: "noopener" }, "Abrir"));
+  }
+  caixa.addEventListener("change", () => {
+    estado.preferencias.feitos[atividade.uuid] = {
+      valor: caixa.checked,
+      base: atividade.bruto.status ?? null,
+    };
+    salvarPreferencias();
+    // Atualiza só a linha e o progresso: refazer a lista tiraria o foco do
+    // teclado e, com "só o que falta", sumiria com o item sob o cursor.
+    linha.className = caixa.checked ? "feito" : "";
+    renderizarProgresso();
+  });
+  return linha;
+}
+
+function estudosDaTurma() {
+  return estado.autoestudos.filter((a) => ["Autoestudo", "Ponderada", "Artefato"].includes(a.tipo));
+}
+
+function renderizarProgresso() {
+  const estudos = estudosDaTurma();
+  const feitos = estudos.filter(estaFeito).length;
+  $("estudos-progresso").textContent =
+    feitos === estudos.length
+      ? `Tudo feito: ${plural(feitos, "atividade", "atividades")}`
+      : `${feitos} de ${estudos.length} atividades feitas`;
+  $("estudos-barra").style.width = `${estudos.length ? (feitos / estudos.length) * 100 : 0}%`;
+}
+
+function renderizarEstudos() {
+  const estudos = estudosDaTurma();
+  const soPendentes = $("estudos-pendentes").checked;
+  const visiveis = soPendentes ? estudos.filter((a) => !estaFeito(a)) : estudos;
+
+  renderizarProgresso();
+  $("lista-estudos").replaceChildren(
+    ...porSemana(visiveis).map(([semana, itens]) => {
+      const daSemana = estudos.filter((a) => a.semana === semana);
+      return el("section", { className: "semana" },
+        el("h3", {}, nomeDaSemana(semana),
+          el("span", {}, `${daSemana.filter(estaFeito).length} de ${daSemana.length}`)),
+        el("ul", {}, ...itens.map(linhaDeEstudo)));
+    })
+  );
+  $("vazio-estudos").classList.toggle("oculto", visiveis.length > 0);
+  $("vazio-estudos").textContent = estudos.length
+    ? "Nada pendente neste módulo."
+    : "Este módulo não tem autoestudos nem artefatos.";
+}
+
+$("estudos-pendentes").addEventListener("change", renderizarEstudos);
+
+// ---------------------------------------------------------------------------
+// Aba Evolução
+// ---------------------------------------------------------------------------
+
+function renderizarHistorico() {
+  const historico = estado.historico || { cra: null, modulos: [] };
+  $("historico-cra").textContent = historico.cra === null ? "" : `CRA ${formatarMedia(historico.cra)}`;
+  $("vazio-historico").classList.toggle("oculto", historico.modulos.length > 0);
+  $("lista-historico").replaceChildren(
+    ...historico.modulos.map((modulo) => {
+      // Módulo em curso ainda não tem nota fechada no registro oficial: a
+      // conta ao vivo, dos próprios cards, é mais atual.
+      const captura = estado.capturas[modulo.sectionUuid];
+      const emCurso = !modulo.status;
+      const aoVivo = emCurso && captura
+        ? AdataNotas.mediaAteOMomento(AdataNotas.normalizarAvaliacoes(Object.values(captura.atividades)))
+        : null;
+      const nota = aoVivo ?? modulo.nota;
+      const situacao = emCurso
+        ? "em curso"
+        : modulo.presenca === null ? modulo.status.toLowerCase() : `${Math.round(modulo.presenca)}% presença`;
+      return el("li", {},
+        el("span", { className: "titulo", title: modulo.nome }, modulo.nome),
+        trilho((nota || 0) / 10),
+        el("span", { className: "valor" }, formatarMedia(nota)),
+        el("span", { className: "lateral" }, situacao));
+    })
+  );
+}
+
+function renderizarEixos() {
+  const eixos = AdataNotas.desempenhoPorEixo(estado.enriquecidas);
+  // Com um eixo só não há comparação a fazer.
+  $("cartao-eixos").classList.toggle("oculto", eixos.length < 2);
+  $("lista-eixos").replaceChildren(
+    ...eixos.map((eixo) =>
+      el("li", {},
+        el("span", {}, eixo.eixo, el("small", {}, plural(eixo.quantidade, "nota", "notas"))),
+        el("span", { className: "valor" }, formatarMedia(eixo.media, 1)),
+        trilho(eixo.media / 10))
+    )
+  );
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function svg(tag, atributos, texto) {
+  const no = document.createElementNS(SVG_NS, tag);
+  for (const [nome, valor] of Object.entries(atributos)) no.setAttribute(nome, String(valor));
+  if (texto !== undefined) no.textContent = texto;
+  return no;
+}
+
+/**
+ * Barras = média das notas daquela semana; linha = média até ali.
+ *
+ * SVG puro, sem biblioteca. Escala fixa 0–10, porque a régua de notas é essa e
+ * uma escala automática exageraria variações pequenas. Eixo X categórico: só
+ * há coluna para semana com nota lançada. A ordem do DOM é a ordem de pintura:
+ * barras, linha, pontos e, por cima de tudo, os valores.
+ */
+function renderizarGrafico() {
+  const acumulada = AdataNotas.evolucaoPorSemana(estado.avaliacoes);
+  const daSemana = AdataNotas.mediasDaSemana(estado.avaliacoes);
+  $("bloco-grafico").classList.toggle("oculto", acumulada.length < 2);
+  if (acumulada.length < 2) return;
+
+  const L = 300;
+  const A = 190;
+  const base = A - 20;
+  const topo = 16;
+  const esquerda = 20;
+  const passo = (L - esquerda) / daSemana.length;
+  const largura = Math.min(24, passo * 0.62);
+  const x = (i) => esquerda + passo * (i + 0.5);
+  const y = (media) => base - (media / 10) * (base - topo);
+
+  const desenho = svg("svg", { viewBox: `0 0 ${L} ${A}`, role: "img", "aria-label": "Média por semana" });
+  for (const nivel of [0, 5, 10]) {
+    desenho.append(
+      svg("line", { class: "grade", x1: esquerda, x2: L, y1: y(nivel), y2: y(nivel) }),
+      svg("text", { class: "rotulo", x: 0, y: y(nivel) + 4 }, String(nivel))
+    );
+  }
+  daSemana.forEach((p, i) => {
+    const barra = svg("rect", {
+      class: "barra-grafico", x: x(i) - largura / 2, y: y(p.media),
+      width: largura, height: Math.max(2, base - y(p.media)), rx: 5,
+    });
+    barra.append(svg("title", {}, `Semana ${p.semana}: ${formatarMedia(p.media)} na semana`));
+    desenho.append(barra, svg("text", { class: "rotulo", x: x(i), y: A - 4, "text-anchor": "middle" }, `S${p.semana}`));
+  });
+  desenho.append(
+    svg("polyline", { class: "linha-grafico", points: acumulada.map((p, i) => `${x(i)},${y(p.media)}`).join(" ") })
+  );
+  acumulada.forEach((p, i) => {
+    const ponto = svg("circle", { class: "ponto", cx: x(i), cy: y(p.media), r: 4.5 });
+    ponto.append(svg("title", {}, `Média até a semana ${p.semana}: ${formatarMedia(p.media)}`));
+    desenho.append(ponto);
+  });
+  // O valor da semana fica no pé da barra, longe da linha, que anda no alto.
+  daSemana.forEach((p, i) => {
+    desenho.append(
+      svg("text", { class: "rotulo valor-barra", x: x(i), y: base - 7, "text-anchor": "middle" }, formatarMedia(p.media, 1))
+    );
+  });
+  $("grafico-evolucao").replaceChildren(desenho);
+}
 
 // ---------------------------------------------------------------------------
 // Aba Exportar
 // ---------------------------------------------------------------------------
 
-function valoresMarcados(idContainer) {
-  return [...document.querySelectorAll(`#${idContainer} input:checked`)].map((c) => c.value);
-}
-
-/** Aplica busca + filtros de eixo, tipo e semana sobre os cards da turma. */
 function atividadesFiltradas() {
-  const eixos = new Set(valoresMarcados("filtro-eixos"));
-  const tipos = new Set(valoresMarcados("filtro-tipos"));
-  const semana = $("filtro-semana").value;
+  const { eixos, tipos, semana } = estado.filtros;
   const termo = $("busca").value.trim().toLowerCase();
-
-  return estado.autoestudos.filter((a) => {
-    if (!eixos.has(a.eixo)) return false;
-    if (!tipos.has(a.tipo)) return false;
-    if (semana !== "" && String(a.semana) !== semana) return false;
-    if (termo && !(a.titulo.toLowerCase().includes(termo) || a.descricao.toLowerCase().includes(termo))) {
-      return false;
-    }
-    return true;
-  });
+  return estado.autoestudos.filter(
+    (a) =>
+      !eixos.has(a.eixo) &&
+      !tipos.has(a.tipo) &&
+      (semana === "" || String(a.semana) === semana) &&
+      (!termo || a.titulo.toLowerCase().includes(termo) || a.descricao.toLowerCase().includes(termo))
+  );
 }
 
-/** Gera checkboxes (todos marcados) num container; qualquer mudança re-renderiza. */
-function montarCheckboxes(idContainer, opcoes) {
-  const caixa = $(idContainer);
-  caixa.innerHTML = "";
-  for (const valor of opcoes) {
-    const rotulo = document.createElement("label");
-    const caixinha = document.createElement("input");
-    caixinha.type = "checkbox";
-    caixinha.value = valor;
-    caixinha.checked = true; // todos marcados por padrão = exporta tudo
-    caixinha.addEventListener("change", renderizarExportacao);
-    rotulo.append(caixinha, document.createTextNode(valor));
-    caixa.appendChild(rotulo);
-  }
+/** Fichas liga/desliga; o estado mora em `desmarcados`, não no DOM. */
+function montarFichas(idContainer, opcoes, desmarcados) {
+  $(idContainer).replaceChildren(
+    ...opcoes.map((valor) => {
+      const caixa = el("input", { type: "checkbox", checked: !desmarcados.has(valor) });
+      caixa.addEventListener("change", () => {
+        if (caixa.checked) desmarcados.delete(valor);
+        else desmarcados.add(valor);
+        renderizarExportacao();
+      });
+      return el("label", {}, caixa, el("span", {}, valor));
+    })
+  );
 }
 
 function montarFiltros() {
-  // "Orientação" entra junto dos cinco eixos: é o balde dos cards sem
-  // axisCaption (sprint review, workshops, encontros com a orientadora).
-  montarCheckboxes("filtro-eixos", [...AdataNormalize.EIXOS_VALIDOS, AdataNormalize.EIXO_SEM_EIXO]);
-  // Só os tipos presentes na turma — checkbox de tipo inexistente é ruído.
-  const tiposPresentes = AdataNormalize.TIPOS_CARD.filter((t) =>
-    estado.autoestudos.some((a) => a.tipo === t)
-  );
-  montarCheckboxes("filtro-tipos", tiposPresentes.length ? tiposPresentes : AdataNormalize.TIPOS_CARD);
+  const presentes = (todos, campo) => todos.filter((v) => estado.autoestudos.some((a) => a[campo] === v));
+  const { EIXOS_VALIDOS, EIXO_SEM_EIXO, TIPOS_CARD } = AdataNormalize;
+  montarFichas("filtro-eixos", presentes([...EIXOS_VALIDOS, EIXO_SEM_EIXO], "eixo"), estado.filtros.eixos);
+  montarFichas("filtro-tipos", presentes(TIPOS_CARD, "tipo"), estado.filtros.tipos);
 
-  const seletor = $("filtro-semana");
   const semanas = [...new Set(estado.autoestudos.map((a) => a.semana))]
     .filter(Number.isFinite)
-    .sort((a, b) => a - b);
-  seletor.innerHTML = '<option value="">Todas</option>';
-  for (const semana of semanas) {
-    const opcao = document.createElement("option");
-    opcao.value = String(semana);
-    opcao.textContent = `Semana ${semana}`;
-    seletor.appendChild(opcao);
-  }
+    .sort((a, b) => a - b)
+    .map(String);
+  if (!semanas.includes(estado.filtros.semana)) estado.filtros.semana = "";
+  $("filtro-semana").replaceChildren(
+    el("option", { value: "" }, "Todas"),
+    ...semanas.map((semana) => el("option", { value: semana }, `Semana ${semana}`))
+  );
+  $("filtro-semana").value = estado.filtros.semana;
 }
 
-$("filtro-semana").addEventListener("change", () => renderizarExportacao());
+$("filtro-semana").addEventListener("change", (evento) => {
+  estado.filtros.semana = evento.target.value;
+  renderizarExportacao();
+});
 $("busca").addEventListener("input", () => renderizarExportacao());
 
-/**
- * A lista de cards deixou de ser o conteúdo principal da aba: a v4.0 despejava
- * ~275 linhas no popup só para o aluno clicar em "CSV". Agora ela é uma prévia
- * recolhida, montada SOB DEMANDA — sem custo de DOM quando ninguém abre.
- */
 function renderizarExportacao() {
   const filtradas = atividadesFiltradas();
   const total = estado.autoestudos.length;
-
   $("resumo-selecao").textContent =
-    total === 0
-      ? ""
-      : filtradas.length === total
-        ? `Exportando todos os ${total} cards do módulo.`
-        : `Exportando ${filtradas.length} de ${total} cards.`;
+    filtradas.length === total
+      ? `Exportar os ${total} cards do módulo`
+      : `Exportar ${filtradas.length} de ${total} cards`;
+  for (const botao of $("acoes-exportar").children) botao.disabled = filtradas.length === 0;
 
-  $("vazio-exportar").classList.toggle("oculto", total > 0);
-  $("bloco-previa").classList.toggle("oculto", total === 0);
-  document.querySelector(".acoes-grade").classList.toggle("oculto", total === 0);
-
-  // Só monta a lista se a prévia estiver aberta.
-  const previa = $("bloco-previa");
-  const lista = $("lista-atividades");
-  if (!previa.open) {
-    lista.innerHTML = "";
-    return;
-  }
-
-  lista.innerHTML = "";
-  for (const atividade of filtradas) {
-    const item = document.createElement("li");
-
-    const badgeSemana = document.createElement("span");
-    badgeSemana.className = "badge";
-    badgeSemana.textContent = Number.isFinite(atividade.semana) ? `S${atividade.semana}` : "S?";
-
-    const titulo = document.createElement("span");
-    titulo.className = "item-titulo";
-    titulo.textContent = atividade.titulo || "(sem título)";
-    titulo.title = `${atividade.titulo}\n${atividade.tipo} · ${atividade.eixo}`;
-
-    const badgeTipo = document.createElement("span");
-    badgeTipo.className = "badge";
-    badgeTipo.textContent = atividade.tipo;
-
-    item.append(badgeSemana, titulo, badgeTipo);
-    lista.appendChild(item);
-  }
+  // Só monta a prévia quando aberta: são centenas de linhas.
+  $("lista-atividades").replaceChildren(
+    ...($("bloco-previa").open ? filtradas : []).map((a) =>
+      el("li", {},
+        el("span", { className: "titulo", title: a.titulo }, a.titulo || "Sem título"),
+        el("span", { className: "lateral" }, `${a.tipo}, ${nomeDaSemana(a.semana).toLowerCase()}`))
+    )
+  );
 }
 
-$("bloco-previa").addEventListener("toggle", () => renderizarExportacao());
+$("bloco-previa").addEventListener("toggle", renderizarExportacao);
 
-/**
- * Download sem a permissão "downloads": cria um Blob, um object URL e um
- * <a download> temporário. O revokeObjectURL evita vazar memória a cada
- * exportação.
- */
+/** Download por <a download> temporário: dispensa a permissão "downloads". */
 function baixarArquivo(nome, conteudo, mime) {
-  const blob = new Blob([conteudo], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = nome;
-  link.click();
-  URL.revokeObjectURL(url);
+  const url = URL.createObjectURL(new Blob([conteudo], { type: mime }));
+  el("a", { href: url, download: nome }).click();
+  // O clique só AGENDA o download. Revogar na hora pode cancelá-lo.
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 /** Nome de arquivo com o rótulo da turma — exportações de módulos não se sobrescrevem. */
@@ -838,27 +785,28 @@ function nomeArquivo(extensao) {
   return `adata-${rotulo}.${extensao}`;
 }
 
-$("botao-csv").addEventListener("click", () => {
-  baixarArquivo(nomeArquivo("csv"), AdataExport.paraCSV(atividadesFiltradas()), "text/csv");
-});
-
-$("botao-markdown").addEventListener("click", () => {
-  baixarArquivo(nomeArquivo("md"), AdataExport.paraMarkdown(atividadesFiltradas()), "text/markdown");
-});
-
-$("botao-json").addEventListener("click", () => {
-  baixarArquivo(nomeArquivo("json"), AdataExport.paraJSON(atividadesFiltradas()), "application/json");
-});
+const FORMATOS = {
+  "botao-csv": ["csv", AdataExport.paraCSV, "text/csv"],
+  "botao-markdown": ["md", AdataExport.paraMarkdown, "text/markdown"],
+  "botao-json": ["json", AdataExport.paraJSON, "application/json"],
+};
+for (const [id, [extensao, gerar, mime]] of Object.entries(FORMATOS)) {
+  $(id).addEventListener("click", () =>
+    baixarArquivo(nomeArquivo(extensao), gerar(atividadesFiltradas()), mime)
+  );
+}
 
 $("botao-copiar").addEventListener("click", async () => {
+  const aviso = $("aviso-copiado");
+  const original = "O mesmo conteúdo do Markdown";
   try {
     await navigator.clipboard.writeText(AdataExport.paraMarkdown(atividadesFiltradas()));
-    const aviso = $("aviso-copiado");
-    aviso.classList.remove("oculto");
-    setTimeout(() => aviso.classList.add("oculto"), 1800);
+    aviso.textContent = "Copiado";
   } catch (erro) {
+    aviso.textContent = "Não foi possível copiar";
     console.error("[Adata] Falha ao copiar:", erro);
   }
+  setTimeout(() => (aviso.textContent = original), 1800);
 });
 
 $("botao-xlsx").addEventListener("click", () => {
@@ -895,6 +843,48 @@ $("botao-xlsx").addEventListener("click", () => {
   );
 });
 
+/**
+ * Ocultar em vez de excluir: a captura ativa varre todas as turmas a cada
+ * carga da Adalove e traria de volta qualquer módulo apagado.
+ */
+function renderizarModulos() {
+  const turmas = turmasOrdenadas(estado.capturas, estado.secoes);
+  $("lista-modulos").replaceChildren(
+    ...turmas.map(([uuid]) => {
+      const caixa = el("input", {
+        type: "checkbox",
+        checked: !estado.preferencias.ocultas.includes(uuid),
+        disabled: uuid === estado.turmaAtiva, // o módulo na tela não some
+      });
+      caixa.addEventListener("change", () => {
+        const outras = estado.preferencias.ocultas.filter((o) => o !== uuid);
+        estado.preferencias.ocultas = caixa.checked ? outras : [...outras, uuid];
+        salvarPreferencias();
+        montarSeletorTurma();
+      });
+      return el("label", {}, caixa, el("span", { className: "titulo" }, rotuloDaTurma(uuid)));
+    })
+  );
+}
+
+// Apagar pede um segundo clique no próprio botão, que desarma sozinho.
+let apagarArmado = null;
+$("botao-apagar").addEventListener("click", async () => {
+  const botao = $("botao-apagar");
+  if (!apagarArmado) {
+    botao.textContent = "Clique de novo para apagar tudo, sem volta";
+    apagarArmado = setTimeout(() => {
+      apagarArmado = null;
+      botao.textContent = "Apagar todos os dados";
+    }, 4000);
+    return;
+  }
+  const { versaoVista } = await chrome.storage.local.get({ versaoVista: null });
+  await chrome.storage.local.clear();
+  await chrome.storage.local.set({ versaoVista }); // não reexibir as novidades
+  location.reload();
+});
+
 // ---------------------------------------------------------------------------
 // Turma ativa
 // ---------------------------------------------------------------------------
@@ -923,61 +913,42 @@ function turmasOrdenadas(capturas, secoes) {
   );
 }
 
-/** Turma a exibir ao abrir o popup: a primeira da ordenação acima. */
-function escolherTurma(capturas, secoes) {
-  const ordenadas = turmasOrdenadas(capturas, secoes);
-  return ordenadas.length > 0 ? ordenadas[0][0] : null;
+/** Turma a exibir ao abrir: a primeira visível da ordenação acima. */
+function escolherTurma() {
+  const uuids = turmasOrdenadas(estado.capturas, estado.secoes).map(([uuid]) => uuid);
+  return uuids.find((uuid) => !estado.preferencias.ocultas.includes(uuid)) || uuids[0] || null;
 }
 
-/**
- * Seletor de módulo do cabeçalho — rede de segurança, não fluxo principal.
- *
- * Fica escondido quando só há um módulo capturado. A v4.2 tirou o seletor
- * obrigatório (que exibia uuids crus e obrigava a escolher um módulo já aberto
- * na tela ao lado), mas sem NENHUMA saída manual o aluno fica preso se a
- * detecção errar. Agora mostra o nome real do módulo, vindo do /sections.
- */
 function montarSeletorTurma() {
-  const seletor = $("seletor-turma");
-  const turmas = turmasOrdenadas(estado.capturas, estado.secoes);
+  const visiveis = turmasOrdenadas(estado.capturas, estado.secoes)
+    .map(([uuid]) => uuid)
+    .filter((uuid) => uuid === estado.turmaAtiva || !estado.preferencias.ocultas.includes(uuid));
 
-  // Com o seletor visível, o nome em texto fixo vira duplicata.
-  seletor.classList.toggle("oculto", turmas.length < 2);
-  $("turma-nome").classList.toggle("oculto", turmas.length >= 2);
-  if (turmas.length < 2) return;
-
-  seletor.innerHTML = "";
-  for (const [uuid] of turmas) {
-    const opcao = document.createElement("option");
-    opcao.value = uuid;
-    opcao.textContent = rotuloDaTurma(uuid);
-    seletor.appendChild(opcao);
-  }
-  seletor.value = estado.turmaAtiva;
+  // Com um módulo só, um seletor de uma opção seria um controle inútil.
+  $("seletor-turma").classList.toggle("oculto", visiveis.length < 2);
+  $("turma-nome").classList.toggle("oculto", visiveis.length >= 2);
+  $("turma-nome").textContent = turmaAtual() ? rotuloDaTurma(estado.turmaAtiva) : "Nenhum módulo capturado";
+  $("seletor-turma").replaceChildren(
+    ...visiveis.map((uuid) => el("option", { value: uuid }, rotuloDaTurma(uuid)))
+  );
+  $("seletor-turma").value = estado.turmaAtiva;
 }
 
-$("seletor-turma").addEventListener("change", () => {
-  estado.turmaAtiva = $("seletor-turma").value;
-  estado.simulacao = {}; // simulação é por turma
+$("seletor-turma").addEventListener("change", (evento) => {
+  estado.turmaAtiva = evento.target.value;
   renderizarTudo();
 });
 
 /**
- * Nome legível de uma turma. O catálogo /sections vem primeiro porque traz o
- * nome do módulo; o rótulo salvo na captura é a reserva.
- *
- * Um rótulo que é só o pedaço do uuid não informa nada: nesse caso dizemos
- * "módulo atual" em vez de exibir "8d8e02b9".
+ * Nome legível da turma. O histórico oficial vem primeiro por trazer o título
+ * do módulo ("Módulo 03: ..."); o catálogo traz só o código ("GRAD IN03").
+ * Um rótulo que é só o começo do uuid não informa nada.
  */
 function rotuloDaTurma(uuid) {
-  const doCatalogo = (estado.secoes[uuid] || {}).rotulo;
-  const daCaptura = (estado.capturas[uuid] || {}).rotulo;
-  const rotulo = doCatalogo || daCaptura || "";
-  return rotulo && !/^[0-9a-f]{8}$/i.test(rotulo) ? rotulo : "módulo atual";
-}
-
-function nomeDaTurma() {
-  return turmaAtual() ? rotuloDaTurma(estado.turmaAtiva) : "sem captura";
+  const oficial = ((estado.historico || {}).modulos || []).find((m) => m.sectionUuid === uuid);
+  const rotulo =
+    (oficial || {}).nome || (estado.secoes[uuid] || {}).rotulo || (estado.capturas[uuid] || {}).rotulo || "";
+  return rotulo && !/^[0-9a-f]{8}$/i.test(rotulo) ? rotulo : "Módulo sem nome";
 }
 
 // ---------------------------------------------------------------------------
@@ -985,64 +956,19 @@ function nomeDaTurma() {
 // ---------------------------------------------------------------------------
 
 /**
- * Changelog exibido uma única vez depois de cada atualização.
- *
- * A extensão se atualiza sozinha pela Web Store: o aluno abre o popup e a
- * interface simplesmente mudou, sem nenhum aviso. Este painel é o aviso.
- *
- * Só entra aqui o que MUDA O QUE O ALUNO VÊ OU CONFIA. Refatoração e detalhe
- * interno vão para o README; se a lista virar changelog técnico, ninguém lê.
+ * Aviso exibido uma única vez depois de cada atualização: a extensão se
+ * atualiza sozinha e a interface muda sem explicação. Só entra o que muda o
+ * que o aluno vê; detalhe técnico vai para o README.
  */
 const NOVIDADES_DA_VERSAO = {
-  "4.2.1": {
-    titulo: "Correções",
-    subtitulo: "Três ajustes nesta atualização",
+  "4.3.0": {
+    titulo: "O Adata mudou de cara",
     itens: [
-      {
-        titulo: "Nota nova avisa uma vez só",
-        texto: "Depois que você abre a extensão e vê o aviso, ele não volta mais.",
-      },
-      {
-        titulo: "Ponderadas removidas somem",
-        texto:
-          "Atividades que a Adalove apagou deixam de contar na média, no gráfico e na lista de pendências.",
-      },
-      {
-        titulo: "Presença mais fiel",
-        texto:
-          "Aulas canceladas saem da conta de check-ins, e aula que ainda não aconteceu nunca vira falta.",
-      },
-    ],
-  },
-  "4.2.0": {
-    titulo: "O que mudou",
-    subtitulo: "Cinco novidades desta atualização",
-    itens: [
-      {
-        titulo: "Presença refeita",
-        texto:
-          "A conta de check-ins estava errada. Agora o cartão diz direto quantos você ainda pode perder, e em quantos dias de aula isso dá.",
-      },
-      {
-        titulo: "Sua nota como faixa",
-        texto:
-          "O mínimo que já está garantido e o máximo ainda possível, lado a lado, com quanto da nota já foi definido.",
-      },
-      {
-        titulo: "Aviso de nota nova",
-        texto:
-          "Quando sai uma nota, um contador aparece no ícone da extensão e a avaliação entra no resumo.",
-      },
-      {
-        titulo: "Composição e eixos",
-        texto:
-          "Quanto Projeto, Autoestudos e Prova pesam na sua nota, e em quais eixos você vai melhor.",
-      },
-      {
-        titulo: "Menos cliques",
-        texto:
-          "O módulo em curso é detectado sozinho e exportar virou um clique, sem a lista gigante de cards no caminho.",
-      },
+      ["Mais espaço, claro ou escuro", "A janela ficou maior. O tema se troca no botão do canto direito."],
+      ["Aberto ao lado da Adalove", "O botão de painel deixa o Adata fixo enquanto você navega."],
+      ["Estudos e Evolução", "Marque o que já fez, semana a semana, e compare sua nota entre os módulos."],
+      ["Suas escolhas ficam salvas", "Simulação, meta e módulos ocultos continuam lá quando você volta."],
+      ["Nota nova avisa uma vez só", "E as ponderadas que a Adalove apagou saem da média e do gráfico."],
     ],
   },
 };
@@ -1059,15 +985,9 @@ const VERSAO_ATUAL = chrome.runtime.getManifest().version;
 let novidadesJaTratadas = false;
 
 /**
- * Painel de novidades: aparece UMA única vez por versão.
- *
- * A versão é marcada como vista no instante em que o painel aparece, não no
- * clique do botão. Assim, fechar o popup sem ler não faz o painel voltar na
- * próxima abertura — é uma novidade, não um aviso que precisa de confirmação.
- *
- * Em instalação NOVA (sem versão registrada e sem nenhuma captura) só
- * registramos a versão em silêncio: quem abre a extensão pela primeira vez não
- * tem com o que comparar.
+ * A versão é marcada como vista quando o painel aparece, não no clique: fechar
+ * sem ler não o traz de volta. Em instalação nova só registramos em silêncio,
+ * porque não há com o que comparar.
  */
 async function mostrarNovidadesDaVersao() {
   if (novidadesJaTratadas) return;
@@ -1075,38 +995,16 @@ async function mostrarNovidadesDaVersao() {
 
   const { versaoVista } = await chrome.storage.local.get({ versaoVista: null });
   if (versaoVista === VERSAO_ATUAL) return;
+  const instalacaoNova = !versaoVista && Object.keys(estado.capturas).length === 0;
+  await chrome.storage.local.set({ versaoVista: VERSAO_ATUAL });
 
   const novidades = NOVIDADES_DA_VERSAO[VERSAO_ATUAL];
-  const instalacaoNova = !versaoVista && Object.keys(estado.capturas).length === 0;
-
-  await chrome.storage.local.set({ versaoVista: VERSAO_ATUAL });
   if (!novidades || instalacaoNova) return;
-
-  $("novidades-versao-numero").textContent = `versão ${VERSAO_ATUAL.replace(/\.0$/, "")}`;
+  $("novidades-versao-numero").textContent = `Versão ${VERSAO_ATUAL}`;
   $("novidades-versao-titulo").textContent = novidades.titulo;
-  $("novidades-versao-subtitulo").textContent = novidades.subtitulo || "";
-
-  const lista = $("novidades-versao-itens");
-  lista.innerHTML = "";
-  novidades.itens.forEach((novidade, indice) => {
-    const item = document.createElement("li");
-
-    const marcador = document.createElement("span");
-    marcador.className = "marcador-novidade";
-    marcador.textContent = String(indice + 1);
-    marcador.setAttribute("aria-hidden", "true");
-
-    const conteudo = document.createElement("div");
-    const titulo = document.createElement("strong");
-    titulo.textContent = novidade.titulo;
-    const texto = document.createElement("p");
-    texto.textContent = novidade.texto;
-    conteudo.append(titulo, texto);
-
-    item.append(marcador, conteudo);
-    lista.appendChild(item);
-  });
-
+  $("novidades-versao-itens").replaceChildren(
+    ...novidades.itens.map(([titulo, texto]) => el("li", {}, el("strong", {}, titulo), el("p", {}, texto)))
+  );
   $("painel-novidades-versao").classList.remove("oculto");
   $("botao-fechar-novidades").focus();
 }
@@ -1119,48 +1017,46 @@ $("botao-fechar-novidades").addEventListener("click", () => {
 // Carga e render geral
 // ---------------------------------------------------------------------------
 
+function renderizarCarimbo() {
+  const quando = (turmaAtual() || {}).ultimaCaptura;
+  $("ultima-captura").textContent = quando
+    ? "Atualizado em " + new Date(quando).toLocaleString("pt-BR", {
+        day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
+      })
+    : "";
+}
+
 function renderizarTudo() {
   const cruas = cardsDaTurma();
+  const turma = estado.turmaAtiva;
+  const { preferencias } = estado;
 
   estado.autoestudos = AdataNormalize.normalizarAtividades(cruas);
-  // A MESMA lista alimenta as notas: normalizarAvaliacoes filtra quem tem
-  // gradeWeight > 0. Uma fonte única elimina a classificação duplicada que
-  // causava o bug de abas vazias.
   estado.avaliacoes = AdataNotas.normalizarAvaliacoes(cruas);
-  // Junção nota↔instrução: cada avaliação ganha link/descrição/eixo do seu
-  // card de instrução. Feita UMA vez por carga, não a cada render.
   estado.enriquecidas = AdataNotas.juntarComInstrucoes(
     estado.avaliacoes,
     estado.autoestudos,
     AdataNormalize.chaveJuncao
   );
+  estado.simulacao = AdataNotas.restaurarSimulacao(preferencias.simulacoes[turma], estado.avaliacoes);
+  $("meta-nota").value = String(preferencias.metas[turma] ?? 7);
+  $("faixa-participacao").value = preferencias.participacao[turma] ?? "B";
 
-  $("turma-nome").textContent = nomeDaTurma();
-  $("turma-nome").title = nomeDaTurma();
-
-  const turma = turmaAtual();
-  $("ultima-captura").textContent = turma && turma.ultimaCaptura
-    ? new Date(turma.ultimaCaptura).toLocaleString("pt-BR", {
-        day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
-      })
-    : "";
-
-  $("vazio-resumo").classList.toggle("oculto", cruas.length > 0);
-
+  montarSeletorTurma();
+  renderizarCarimbo();
   renderizarNovidades();
-  renderizarFaixaDaNota();
   renderizarFrequencia();
-  renderizarComposicao();
   renderizarPendencias();
-
-  renderizarMedias();
-  renderizarMeta();
-  renderizarEixos();
   renderizarAvaliacoes();
+  renderizarSimulacao();
+  renderizarEstudos();
+  renderizarHistorico();
+  renderizarEixos();
   renderizarGrafico();
-
   montarFiltros();
   renderizarExportacao();
+  renderizarModulos();
+  trocarAba(abaAtiva);
 }
 
 /**
@@ -1175,65 +1071,79 @@ function renderizarTudo() {
  */
 async function diagnosticar() {
   const saida = $("diagnostico");
-
-  // Chaves do formato antigo presentes = worker antigo escreveu depois da
-  // atualização dos arquivos (o novo as removeria na migração).
+  // Chaves do formato antigo = um worker antigo escreveu depois da atualização
+  // dos arquivos (o atual as removeria na migração).
   const legado = await chrome.storage.local.get(["autoestudos", "notas"]);
-  const temLegado =
-    Object.keys(legado.autoestudos || {}).length > 0 || Object.keys(legado.notas || {}).length > 0;
-
+  const temLegado = Object.values(legado).some((v) => Object.keys(v || {}).length > 0);
   const pong = await new Promise((resolve) => {
-    try {
-      chrome.runtime.sendMessage({ type: "ADATA_PING" }, (resposta) => {
-        void chrome.runtime.lastError;
-        resolve(resposta || null);
-      });
-    } catch {
-      resolve(null);
-    }
+    chrome.runtime.sendMessage({ type: "ADATA_PING" }, (resposta) => {
+      void chrome.runtime.lastError;
+      resolve(resposta || null);
+    });
   });
 
-  if (!pong || !pong.ok || temLegado) {
-    saida.textContent =
-      "Extensão desatualizada em execução. Recarregue em chrome://extensions (↻) " +
-      "e depois recarregue a página da Adalove.";
-    return;
-  }
-
-  saida.textContent = `v${pong.versao} · ${plural(pong.turmas, "módulo capturado", "módulos capturados")}`;
+  const desatualizada = !pong || !pong.ok || temLegado;
+  saida.classList.toggle("alerta", desatualizada);
+  saida.textContent = desatualizada
+    ? "Recarregue o Adata em chrome://extensions e depois a página da Adalove."
+    : `Versão ${pong.versao}`;
 }
+
+/** Retrato do que aparece na tela, para saber se uma captura mudou algo. */
+let retratoAnterior = null;
 
 async function carregar() {
   const dados = await chrome.storage.local.get({
     capturas: {},
     secoes: {},
+    historico: null,
     novidades: [],
+    preferencias: {},
   });
-
   estado.capturas = dados.capturas;
   estado.secoes = dados.secoes;
+  estado.historico = dados.historico;
 
-  // A turma é decidida UMA VEZ por abertura do popup e só muda se o aluno
-  // escolher outra no seletor. Sem essa trava, cada gravação da captura (a
-  // Adalove busca as cinco turmas a cada carregamento) refazia a escolha e o
-  // popup piscava de módulo em módulo.
-  if (!estado.turmaAtiva || !dados.capturas[estado.turmaAtiva]) {
-    estado.turmaAtiva = escolherTurma(dados.capturas, dados.secoes);
+  // Preferências só na abertura: depois disso a cópia em memória é a mais
+  // nova, e reler o storage poderia desfazer um clique ainda sendo gravado.
+  if (retratoAnterior === null) {
+    estado.preferencias = { ...structuredClone(PREFERENCIAS_PADRAO), ...dados.preferencias };
   }
 
+  // A turma é decidida uma vez por abertura e só muda se o aluno escolher.
+  // Sem essa trava, cada captura refazia a escolha e a tela pulava de módulo.
+  if (!turmaAtual()) estado.turmaAtiva = escolherTurma();
   receberNovidades(dados.novidades);
-  montarSeletorTurma();
+
+  // A Adalove regrava todas as turmas a cada carga, quase sempre iguais.
+  // Redesenhar só quando algo mudou preserva rolagem, foco e listas abertas.
+  const retrato = JSON.stringify([
+    (turmaAtual() || {}).atividades,
+    Object.keys(dados.capturas),
+    dados.secoes,
+    dados.historico,
+    estado.novidades,
+  ]);
+  if (retrato === retratoAnterior) {
+    renderizarCarimbo();
+    return;
+  }
+  retratoAnterior = retrato;
   renderizarTudo();
-  diagnosticar();
   mostrarNovidadesDaVersao();
 }
 
-// Recarrega ao vivo quando o background grava novas capturas com o popup
-// aberto (ex.: aluno navegando na Adalove com o popup fixado).
 chrome.storage.onChanged.addListener((mudancas, area) => {
-  if (area === "local" && mudancas.capturas) {
-    carregar();
+  if (area === "local" && (mudancas.capturas || mudancas.secoes || mudancas.historico)) carregar();
+
+  // Popup e painel lateral podem estar abertos juntos. Quem está sem foco
+  // adota o que o outro gravou; quem tem foco é o autor e já está em dia.
+  if (area === "local" && mudancas.preferencias && mudancas.preferencias.newValue && !document.hasFocus()) {
+    estado.preferencias = { ...structuredClone(PREFERENCIAS_PADRAO), ...mudancas.preferencias.newValue };
+    renderizarTudo();
   }
 });
 
 carregar();
+diagnosticar();
+prepararPainelLateral();

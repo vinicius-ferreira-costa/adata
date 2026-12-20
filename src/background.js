@@ -30,6 +30,12 @@
 importScripts("captura.js");
 const Captura = globalThis.AdataCaptura;
 
+// O mesmo popup.html serve de painel lateral; a query avisa a interface para
+// ocupar a largura disponível em vez do tamanho fixo do popup.
+if (chrome.sidePanel && chrome.sidePanel.setOptions) {
+  chrome.sidePanel.setOptions({ path: "src/popup.html?painel" }).catch(() => {});
+}
+
 // ---------------------------------------------------------------------------
 // Extração defensiva
 // ---------------------------------------------------------------------------
@@ -222,6 +228,12 @@ function processarPayload(url, payload, origem) {
         typeof payload.studentStatus === "object"
           ? payload.studentStatus
           : null;
+
+      const historico = Captura.extrairHistorico(payload);
+      if (historico) {
+        await chrome.storage.local.set({ historico });
+        return;
+      }
 
       if (atividades.length === 0) {
         // Pode ser o /sections: dali vem o NOME de cada turma, que o popup usa

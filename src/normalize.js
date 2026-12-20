@@ -256,7 +256,26 @@ function normalizarAtividades(listaCrua) {
 // ---------------------------------------------------------------------------
 // UMD manual: Node (Jest) usa module.exports; o browser usa o global.
 // ---------------------------------------------------------------------------
+/** Coluna "feito" do kanban da Adalove (campo `status` do card). */
+const STATUS_FEITO = 3;
+
+/**
+ * O card está feito?
+ *
+ * A marca do aluno guarda a coluna em que o card estava (`base`) e só vale
+ * enquanto ele continuar lá. Se o card mudou de coluna na Adalove depois da
+ * marca, essa é a informação mais recente e ela volta a mandar.
+ *
+ * @param {*} status coluna atual do card na Adalove.
+ * @param {{valor:boolean, base:*}} [marca] escolha feita no Adata.
+ */
+function estaFeito(status, marca) {
+  if (marca && marca.base === (status ?? null)) return marca.valor;
+  return Number(status) === STATUS_FEITO;
+}
+
 const API_NORMALIZE = {
+  estaFeito,
   EIXOS_VALIDOS,
   EIXO_SEM_EIXO,
   TIPOS_CARD,

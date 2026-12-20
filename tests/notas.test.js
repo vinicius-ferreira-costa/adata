@@ -363,3 +363,18 @@ describe("calcularFrequencia — attendance1..3 dos cards", () => {
     expect(calcularFrequencia(null)).toBeNull();
   });
 });
+
+describe("restaurarSimulacao", () => {
+  const { restaurarSimulacao } = require("../src/notas");
+  const avaliacoes = [{ uuid: "a", nota: null }, { uuid: "b", nota: 8 }];
+
+  test("mantém hipótese cuja nota real não mudou", () => {
+    expect(restaurarSimulacao({ a: { valor: 9, base: null } }, avaliacoes)).toEqual({ a: 9 });
+  });
+
+  test("descarta quando a nota real saiu ou a avaliação sumiu", () => {
+    const salva = { b: { valor: 10, base: null }, removida: { valor: 5, base: null } };
+    expect(restaurarSimulacao(salva, avaliacoes)).toEqual({});
+    expect(restaurarSimulacao(undefined, avaliacoes)).toEqual({});
+  });
+});

@@ -13,6 +13,7 @@ const {
   atualizarNovidades,
   chaveDaNovidade,
   removerVistas,
+  extrairHistorico,
 } = require("../src/captura");
 
 const URL_USERDATA = "https://apiv2.inteli.edu.br/sections/3f2a9c10-aaaa-bbbb-cccc-1234567890ab/userdata";
@@ -194,5 +195,32 @@ describe("novidades — fila de notas ainda não vistas", () => {
     const vista = aviso("a");
     const chegouDepois = aviso("a", { quando: 2 });
     expect(removerVistas([chegouDepois, vista], [chaveDaNovidade(vista)])).toEqual([chegouDepois]);
+  });
+});
+
+describe("extrairHistorico — /student-record", () => {
+  const modulo = (caption, startDate, grade, absence, status) => ({
+    caption, startDate, status,
+    regularInfo: { sectionUuid: `s-${caption}`, advisor: "Fulana", instructors: [{ name: "X" }] },
+    finalInfo: { grade, absence },
+  });
+
+  test("ordena por início, converte números e não guarda dados de terceiros", () => {
+    const h = extrairHistorico({
+      programs: [{ cra: "8.1", modules: [
+        modulo("M2", "2026-04-01T00:00:00Z", "9.0", 98, null),
+        modulo("M1", "2026-02-01T00:00:00Z", "7.2", 100, "APROVADO"),
+      ] }],
+    });
+    expect(h.cra).toBe(8.1);
+    expect(h.modulos.map((m) => m.nome)).toEqual(["M1", "M2"]);
+    expect(h.modulos[0]).toMatchObject({ nota: 7.2, presenca: 100, status: "APROVADO" });
+    expect(JSON.stringify(h)).not.toMatch(/Fulana|instructors/);
+  });
+
+  test("outros payloads devolvem null", () => {
+    expect(extrairHistorico([{ uuid: "a" }])).toBeNull();
+    expect(extrairHistorico({ activities: [] })).toBeNull();
+    expect(extrairHistorico(null)).toBeNull();
   });
 });

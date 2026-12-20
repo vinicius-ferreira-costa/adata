@@ -169,6 +169,47 @@ function removerVistas(fila, chavesVistas) {
   return (fila || []).filter((n) => !vistas.has(chaveDaNovidade(n)));
 }
 
+/**
+ * Extrai o histórico oficial de GET /student-curriculums/student-record.
+ *
+ * Guardamos só o que a tela usa: o payload traz também orientador, grupo e
+ * instrutores, que não servem para nada aqui e são dado pessoal de terceiros.
+ *
+ * ATENÇÃO: o campo `absence` desse endpoint guarda a PRESENÇA em %, apesar do
+ * nome (a tela da Adalove exibe 100 − absence). Ver docs/ficha-do-aluno.md.
+ *
+ * @param {*} payload JSON cru.
+ * @returns {{cra: number|null, modulos: object[]}|null} null se não for o
+ *          payload esperado; módulos em ordem cronológica.
+ */
+function extrairHistorico(payload) {
+  if (!payload || !Array.isArray(payload.programs)) return null;
+
+  const numero = (valor) => {
+    const n = valor === null || valor === undefined || valor === "" ? NaN : Number(valor);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  };
+
+  const modulos = payload.programs
+    .flatMap((programa) => (Array.isArray(programa.modules) ? programa.modules : []))
+    .map((modulo) => {
+      const regular = modulo.regularInfo || {};
+      const final = modulo.finalInfo || {};
+      return {
+        sectionUuid: regular.sectionUuid || null,
+        nome: String(modulo.caption || "").trim(),
+        inicio: modulo.startDate || regular.date || "",
+        nota: numero(final.grade),
+        presenca: numero(final.absence),
+        status: modulo.status || null,
+      };
+    })
+    .filter((modulo) => modulo.nome)
+    .sort((a, b) => String(a.inicio).localeCompare(String(b.inicio)));
+
+  return { cra: numero((payload.programs[0] || {}).cra), modulos };
+}
+
 const API_CAPTURA = {
   chaveDoItem,
   valeNota,
@@ -178,6 +219,7 @@ const API_CAPTURA = {
   atualizarNovidades,
   chaveDaNovidade,
   removerVistas,
+  extrairHistorico,
 };
 
 if (typeof module !== "undefined" && module.exports) {

@@ -606,6 +606,27 @@ function pendentes(avaliacoes) {
   return (avaliacoes || []).filter((a) => a.nota === null || a.nota === undefined);
 }
 
+/**
+ * Recupera a simulação salva, descartando o que perdeu sentido.
+ *
+ * Cada hipótese é guardada com a nota REAL que valia quando foi digitada
+ * (`base`). Se a nota real mudou desde então — a ponderada foi corrigida —, a
+ * hipótese envelheceu e esconderia a nota verdadeira. Avaliação removida da
+ * Adalove também sai.
+ *
+ * @param {Object<string,{valor:number, base:number|null}>} salva
+ * @param {object[]} avaliacoes normalizadas.
+ * @returns {Object<string, number>} uuid → nota hipotética ainda válida.
+ */
+function restaurarSimulacao(salva, avaliacoes) {
+  const resultado = {};
+  for (const a of avaliacoes || []) {
+    const hipotese = salva && salva[a.uuid];
+    if (hipotese && hipotese.base === a.nota) resultado[a.uuid] = hipotese.valor;
+  }
+  return resultado;
+}
+
 // UMD manual — mesmo racional de normalize.js.
 const API_NOTAS = {
   CATEGORIAS,
@@ -628,6 +649,7 @@ const API_NOTAS = {
   composicaoDaNota,
   desempenhoPorEixo,
   pendentes,
+  restaurarSimulacao,
 };
 
 if (typeof module !== "undefined" && module.exports) {

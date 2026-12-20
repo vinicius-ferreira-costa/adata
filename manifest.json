@@ -1,10 +1,10 @@
 {
   "manifest_version": 3,
   "name": "Adata",
-  "version": "4.2.1",
+  "version": "4.3.0",
   "description": "Captura, organiza e exporta seus dados acadêmicos da Adalove (Inteli). Nenhum dado sai do seu navegador.",
 
-  "permissions": ["storage"],
+  "permissions": ["storage", "sidePanel"],
 
   "host_permissions": [
     "https://adalove.inteli.edu.br/*",
@@ -28,6 +28,8 @@
   "background": {
     "service_worker": "src/background.js"
   },
+
+  "side_panel": { "default_path": "src/popup.html" },
 
   "action": {
     "default_popup": "src/popup.html",
