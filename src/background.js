@@ -3,9 +3,9 @@
  *
  * Papel: receber os payloads capturados pelo content script, extrair as
  * atividades de forma defensiva, classificar (autoestudos × notas) e
- * persistir em chrome.storage.local com MERGE — nunca sobrescrevendo o
- * conjunto inteiro, senão o aluno perderia o que já capturou ao navegar
- * entre telas da Adalove.
+ * persistir em chrome.storage.local. O snapshot completo do módulo
+ * (/sections/{uuid}/userdata) SUBSTITUI os cards da turma; demais endpoints
+ * fazem MERGE, para não perder o que já foi capturado em outras telas.
  *
  * Formato do storage:
  *   autoestudos : { [studentActivityUuid]: objetoBrutoDaAPI, ... }
@@ -20,6 +20,15 @@
  */
 
 "use strict";
+
+// Service worker clássico (não-module): importScripts carrega o módulo puro
+// e expõe globalThis.AdataCaptura. Caminho relativo a este arquivo.
+// ATENÇÃO: importScripts compartilha o escopo global — as function de
+// captura.js já viram globais aqui. Desestruturar em const de mesmo nome
+// dá "Identifier has already been declared" e derruba o worker; por isso
+// usamos o namespace.
+importScripts("captura.js");
+const Captura = globalThis.AdataCaptura;
 
 // ---------------------------------------------------------------------------
 // Extração defensiva
@@ -98,35 +107,12 @@ function extrairAtividades(payload) {
 // Classificação autoestudos × notas
 // ---------------------------------------------------------------------------
 
-/**
- * Classificação POR ITEM, não por payload.
- *
- * Contrato real observado ao vivo (GET /sections/{uuid}/userdata): UM ÚNICO
- * payload traz TODOS os cards do módulo (~275 itens) — autoestudos, aulas,
- * artefatos e ponderadas juntos. Cada item tem SEMPRE as chaves caption,
- * folderCaption e gradeWeight; o que distingue uma avaliação que vale nota é
- * o VALOR gradeWeight > 0 (32 itens no módulo observado).
- *
- * A versão anterior classificava o payload inteiro por maioria de votos de
- * presença de chave — como todo item tem gradeWeight E caption, tudo caía em
- * "notas" e a aba de autoestudos ficava vazia. Por isso a regra agora é por
- * item e por VALOR:
- *   - todo item é um card → vai para "autoestudos";
- *   - item com gradeWeight > 0 → vai TAMBÉM para "notas".
- */
-function valeNota(item) {
-  const peso = Number(item.gradeWeight ?? item.weight ?? item.peso ?? 0);
-  return Number.isFinite(peso) && peso > 0;
-}
+// valeNota (gradeWeight > 0 por item, não por payload) e chaveDoItem vivem
+// em captura.js, junto da regra de snapshot × merge.
 
 // ---------------------------------------------------------------------------
 // Persistência com merge
 // ---------------------------------------------------------------------------
-
-/** Extrai a chave de identidade de um item, com fallbacks. */
-function chaveDoItem(item) {
-  return item.studentActivityUuid || item.uuid || item.id || null;
-}
 
 /**
  * Fila de escrita: chrome.storage.local.get/set são assíncronos, e duas
@@ -190,22 +176,37 @@ function processarPayload(url, payload, origem) {
       const turmaUuid = turmaDoPayload(url, atividades);
       const turma = armazenado.capturas[turmaUuid] || { atividades: {}, statusAluno: null, rotulo: "" };
 
-      // MERGE por uuid dentro da turma: itens novos entram, itens já vistos
-      // são atualizados (a captura mais recente vence — ex.: nota lançada
-      // depois). Itens sem chave são descartados com log, nunca em silêncio.
-      let descartados = 0;
-      let comNota = 0;
-      for (const item of atividades) {
-        const chave = chaveDoItem(item);
-        if (!chave) {
-          descartados++;
-          continue;
-        }
-        turma.atividades[chave] = item;
-        if (valeNota(item)) comNota++;
-      }
+      // Snapshot (userdata) SUBSTITUI o conjunto da turma — é o que faz uma
+      // ponderada removida na Adalove sumir daqui também. Outros endpoints
+      // seguem com MERGE (podem trazer só um recorte). Regra em captura.js.
+      const snapshot = Captura.ehSnapshotCompleto(url, caminho);
+      const { atividades: novas, descartados, mudancas } = Captura.aplicarAtividades(
+        turma.atividades,
+        atividades,
+        { snapshot }
+      );
+      turma.atividades = novas;
       if (descartados > 0) {
         console.warn(`[Adata] ${descartados} itens sem studentActivityUuid/uuid/id descartados.`);
+      }
+      const comNota = Object.values(novas).filter(Captura.valeNota).length;
+
+      // Guardamos o último diff relevante para futuras notificações
+      // ("nota nova lançada", "ponderada removida"). Só sobrescreve quando
+      // houve mudança, para o popup não perder o aviso na próxima captura.
+      const removidasComNota = mudancas.removidas.filter(Captura.valeNota);
+      if (mudancas.notasLancadas.length > 0 || removidasComNota.length > 0) {
+        turma.ultimasMudancas = {
+          em: Date.now(),
+          notasLancadas: mudancas.notasLancadas,
+          removidas: removidasComNota.map((item) => ({
+            uuid: Captura.chaveDoItem(item),
+            titulo: item.caption || item.title || "",
+          })),
+        };
+        console.log(
+          `[Adata] Mudanças: ${mudancas.notasLancadas.length} nota(s) lançada(s), ${removidasComNota.length} ponderada(s) removida(s).`
+        );
       }
 
       if (statusAluno) {
@@ -217,7 +218,7 @@ function processarPayload(url, payload, origem) {
       armazenado.capturas[turmaUuid] = turma;
 
       console.log(
-        `[Adata] ${atividades.length} itens via "${caminho}" (${comNota} valem nota) → turma ${turma.rotulo} (${url})`
+        `[Adata] ${atividades.length} itens via "${caminho}" (${snapshot ? "snapshot" : "merge"}, ${comNota} valem nota) → turma ${turma.rotulo} (${url})`
       );
 
       const urls = new Set(armazenado.urlsCapturadas);
