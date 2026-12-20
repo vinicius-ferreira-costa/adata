@@ -134,24 +134,44 @@
   // ---------------------------------------------------------------------
 
   /**
+   * Token da sessão atual. O localStorage pode guardar mais de um accessToken
+   * (login antigo, outra conta); pegar o primeiro da lista podia devolver um
+   * vencido. O JWT traz a própria validade em `exp`: descartamos os expirados
+   * e ficamos com o que vence mais tarde, que é o do login mais recente.
+   */
+  function tokenDaSessao() {
+    const validadeDe = (token) => {
+      try {
+        const base64 = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+        return Number(JSON.parse(atob(base64)).exp) * 1000 || 0;
+      } catch {
+        return 0; // não é um JWT
+      }
+    };
+    const candidatos = Object.keys(localStorage)
+      .filter((chave) => chave.includes("accessToken"))
+      .map((chave) => localStorage.getItem(chave))
+      .map((token) => ({ token, validade: validadeDe(token) }))
+      .filter(({ validade }) => validade > Date.now())
+      .sort((a, b) => b.validade - a.validade);
+    return candidatos.length > 0 ? candidatos[0].token : null;
+  }
+
+  /**
    * A interceptação passiva só captura quando a Adalove decide chamar a API
    * (ex.: a página de Vida Acadêmica). Para a captura acontecer em QUALQUER
    * recarga da Adalove, disparamos nós mesmos as chamadas de dados — com o
-   * token de sessão do próprio aluno (Cognito, no localStorage da página) e
-   * usando o window.fetch JÁ INTERCEPTADO: as respostas caem no fluxo normal
-   * de captura sem nenhum código extra.
+   * token de sessão do próprio aluno (Cognito, no localStorage da página).
    *
    * Privacidade inalterada: são as mesmas requisições que a página faz, para
    * a mesma API do Inteli, com a mesma sessão; nada sai do navegador.
    */
   function capturaAtiva() {
     try {
-      // A chave do Cognito tem prefixo dinâmico (client id); localizamos pelo
-      // sufixo estável "accessToken".
-      const chaveToken = Object.keys(localStorage).find((k) => k.includes("accessToken"));
-      if (!chaveToken) return; // sem sessão (tela de login) — nada a fazer
+      const token = tokenDaSessao();
+      if (!token) return; // sem sessão válida — nada a fazer
 
-      const opcoes = { headers: { Authorization: `Bearer ${localStorage.getItem(chaveToken)}` } };
+      const opcoes = { headers: { Authorization: `Bearer ${token}` } };
 
       // fetchOriginal (não o interceptado) + repassar manual com origem
       // "ativa": se essas respostas passassem pelo fetch interceptado, o
@@ -160,7 +180,10 @@
       // última turma varrida em vez da que está aberta na Adalove.
       const buscarERepassar = (url) =>
         fetchOriginal(url, opcoes)
-          .then((r) => r.json())
+          .then((r) => {
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            return r.json();
+          })
           .then((payload) => {
             repassar(url, payload, "ativa");
             return payload;
@@ -175,9 +198,14 @@
             buscarERepassar(`https://${HOST_API}/sections/${secao.uuid}/userdata`).catch(() => {});
           }
         })
-        .catch(() => {
-          /* API fora ou sessão expirada — a interceptação passiva continua. */
+        .catch((erro) => {
+          // API fora ou sessão expirada: a interceptação passiva continua, mas
+          // deixamos rastro — em silêncio, parecia que nada tinha acontecido.
+          console.warn("[Adata] Captura ativa falhou:", erro.message);
         });
+
+      // Histórico oficial: nota e presença de cada módulo já cursado, e o CRA.
+      buscarERepassar(`https://${HOST_API}/student-curriculums/student-record`).catch(() => {});
     } catch {
       /* Nunca deixamos a captura ativa quebrar a página. */
     }

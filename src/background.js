@@ -3,9 +3,9 @@
  *
  * Papel: receber os payloads capturados pelo content script, extrair as
  * atividades de forma defensiva, classificar (autoestudos × notas) e
- * persistir em chrome.storage.local com MERGE — nunca sobrescrevendo o
- * conjunto inteiro, senão o aluno perderia o que já capturou ao navegar
- * entre telas da Adalove.
+ * persistir em chrome.storage.local. O snapshot completo do módulo
+ * (/sections/{uuid}/userdata) SUBSTITUI os cards da turma; demais endpoints
+ * fazem MERGE, para não perder o que já foi capturado em outras telas.
  *
  * Formato do storage:
  *   autoestudos : { [studentActivityUuid]: objetoBrutoDaAPI, ... }
@@ -20,6 +20,21 @@
  */
 
 "use strict";
+
+// Service worker clássico (não-module): importScripts carrega o módulo puro
+// e expõe globalThis.AdataCaptura. Caminho relativo a este arquivo.
+// ATENÇÃO: importScripts compartilha o escopo global — as function de
+// captura.js já viram globais aqui. Desestruturar em const de mesmo nome
+// dá "Identifier has already been declared" e derruba o worker; por isso
+// usamos o namespace.
+importScripts("captura.js");
+const Captura = globalThis.AdataCaptura;
+
+// O mesmo popup.html serve de painel lateral; a query avisa a interface para
+// ocupar a largura disponível em vez do tamanho fixo do popup.
+if (chrome.sidePanel && chrome.sidePanel.setOptions) {
+  chrome.sidePanel.setOptions({ path: "src/popup.html?painel" }).catch(() => {});
+}
 
 // ---------------------------------------------------------------------------
 // Extração defensiva
@@ -94,39 +109,71 @@ function extrairAtividades(payload) {
   return { atividades: [], caminho: "(nenhum)" };
 }
 
+/**
+ * Extrai o catálogo de turmas do payload de GET /sections.
+ *
+ * Contrato observado ao vivo:
+ *   { uuid, caption: "2026-2A-T29", projectCaption: "GRAD IN03 - 2026-2A",
+ *     date: "2026-08-03", status: "open" | "closed", orientation, profile }
+ *
+ * Duas coisas que só existem aqui e que o resto da extensão precisa:
+ *
+ *   1. NOME LEGÍVEL. Sem ele o popup caía em `uuid.slice(0, 8)` e o aluno via
+ *      "8d8e02b9" como nome do módulo.
+ *   2. `status: "open"` — a ÚNICA fonte confiável de qual módulo está em
+ *      curso. A URL da Adalove (`/academic-life`) não carrega o uuid da
+ *      turma, e a própria página busca o userdata de TODAS as turmas a cada
+ *      carregamento, então nem a ordem das capturas diz qual está na tela.
+ *
+ * @param {*} payload JSON cru.
+ * @returns {Object<string,{rotulo:string,status:string,data:string}>}
+ *          vazio quando o payload não é o /sections.
+ */
+function extrairSecoes(payload) {
+  const lista = Array.isArray(payload)
+    ? payload
+    : Array.isArray(payload && payload.data)
+      ? payload.data
+      : null;
+  if (!lista) return {};
+
+  const texto = (valor) => (typeof valor === "string" ? valor.trim() : "");
+  const secoes = {};
+
+  for (const secao of lista) {
+    if (!secao || typeof secao !== "object" || typeof secao.uuid !== "string") continue;
+    // Um item de /sections nunca é um card; se tiver studentActivityUuid,
+    // estamos no payload errado e é melhor não gravar nada.
+    if ("studentActivityUuid" in secao) return {};
+
+    // projectCaption ("GRAD IN03 - 2026-2A") diz o MÓDULO; caption
+    // ("2026-2A-T29") diz a turma. O módulo é o que o aluno reconhece.
+    const rotulo =
+      texto(secao.projectCaption) ||
+      texto(secao.display_caption) ||
+      texto(secao.caption) ||
+      texto(secao.name);
+    if (!rotulo) continue;
+
+    secoes[secao.uuid] = {
+      rotulo,
+      status: texto(secao.status),
+      data: texto(secao.date),
+    };
+  }
+  return secoes;
+}
+
 // ---------------------------------------------------------------------------
 // Classificação autoestudos × notas
 // ---------------------------------------------------------------------------
 
-/**
- * Classificação POR ITEM, não por payload.
- *
- * Contrato real observado ao vivo (GET /sections/{uuid}/userdata): UM ÚNICO
- * payload traz TODOS os cards do módulo (~275 itens) — autoestudos, aulas,
- * artefatos e ponderadas juntos. Cada item tem SEMPRE as chaves caption,
- * folderCaption e gradeWeight; o que distingue uma avaliação que vale nota é
- * o VALOR gradeWeight > 0 (32 itens no módulo observado).
- *
- * A versão anterior classificava o payload inteiro por maioria de votos de
- * presença de chave — como todo item tem gradeWeight E caption, tudo caía em
- * "notas" e a aba de autoestudos ficava vazia. Por isso a regra agora é por
- * item e por VALOR:
- *   - todo item é um card → vai para "autoestudos";
- *   - item com gradeWeight > 0 → vai TAMBÉM para "notas".
- */
-function valeNota(item) {
-  const peso = Number(item.gradeWeight ?? item.weight ?? item.peso ?? 0);
-  return Number.isFinite(peso) && peso > 0;
-}
+// valeNota (gradeWeight > 0 por item, não por payload) e chaveDoItem vivem
+// em captura.js, junto da regra de snapshot × merge.
 
 // ---------------------------------------------------------------------------
 // Persistência com merge
 // ---------------------------------------------------------------------------
-
-/** Extrai a chave de identidade de um item, com fallbacks. */
-function chaveDoItem(item) {
-  return item.studentActivityUuid || item.uuid || item.id || null;
-}
 
 /**
  * Fila de escrita: chrome.storage.local.get/set são assíncronos, e duas
@@ -152,12 +199,18 @@ function turmaDoPayload(url, atividades) {
   return "desconhecida";
 }
 
-/** Badge no ícone: nº de cards da turma ativa — feedback de captura sem abrir o popup. */
+/**
+ * Badge no ícone: nº de NOTAS NOVAS ainda não vistas.
+ *
+ * Antes mostrava a contagem de cards capturados — um número grande e
+ * permanente que não pedia nenhuma ação. Notas novas é o único evento que
+ * justifica chamar o aluno de volta à extensão.
+ */
 function atualizarBadge(qtd) {
   // setBadgeText falha silenciosamente se a API não existir (testes/futuro).
   if (chrome.action && chrome.action.setBadgeText) {
-    chrome.action.setBadgeText({ text: qtd > 0 ? String(Math.min(qtd, 999)) : "" });
-    chrome.action.setBadgeBackgroundColor({ color: "#6d28d9" });
+    chrome.action.setBadgeText({ text: qtd > 0 ? String(Math.min(qtd, 99)) : "" });
+    chrome.action.setBadgeBackgroundColor({ color: "#7c5cff" });
   }
 }
 
@@ -176,7 +229,24 @@ function processarPayload(url, payload, origem) {
           ? payload.studentStatus
           : null;
 
+      const historico = Captura.extrairHistorico(payload);
+      if (historico) {
+        await chrome.storage.local.set({ historico });
+        return;
+      }
+
       if (atividades.length === 0) {
+        // Pode ser o /sections: dali vem o NOME de cada turma, que o popup usa
+        // no lugar do uuid. Guardamos e seguimos.
+        const novasSecoes = extrairSecoes(payload);
+        if (Object.keys(novasSecoes).length > 0) {
+          // Substitui em vez de mesclar: `status` muda quando um módulo fecha,
+          // e um "open" antigo grudado no storage faria o popup abrir sempre
+          // no módulo errado.
+          await chrome.storage.local.set({ secoes: novasSecoes });
+          console.log(`[Adata] catálogo de ${Object.keys(novasSecoes).length} turma(s) atualizado.`);
+          return;
+        }
         console.debug(`[Adata] Payload sem atividades (${url})`);
         return;
       }
@@ -184,49 +254,86 @@ function processarPayload(url, payload, origem) {
       const armazenado = await chrome.storage.local.get({
         capturas: {},
         urlsCapturadas: [],
+        secoes: {},
+        novidades: [],
       });
 
       // Uma entrada por TURMA: atividades, status oficial e rótulo juntos.
       const turmaUuid = turmaDoPayload(url, atividades);
       const turma = armazenado.capturas[turmaUuid] || { atividades: {}, statusAluno: null, rotulo: "" };
 
-      // MERGE por uuid dentro da turma: itens novos entram, itens já vistos
-      // são atualizados (a captura mais recente vence — ex.: nota lançada
-      // depois). Itens sem chave são descartados com log, nunca em silêncio.
-      let descartados = 0;
-      let comNota = 0;
-      for (const item of atividades) {
-        const chave = chaveDoItem(item);
-        if (!chave) {
-          descartados++;
-          continue;
-        }
-        turma.atividades[chave] = item;
-        if (valeNota(item)) comNota++;
-      }
+      // Snapshot (userdata) SUBSTITUI o conjunto da turma — é o que faz uma
+      // ponderada removida na Adalove sumir daqui também. Outros endpoints
+      // seguem com MERGE (podem trazer só um recorte). Regra em captura.js.
+      const snapshot = Captura.ehSnapshotCompleto(url, caminho);
+      const { atividades: novas, descartados, mudancas } = Captura.aplicarAtividades(
+        turma.atividades,
+        atividades,
+        { snapshot }
+      );
+      turma.atividades = novas;
       if (descartados > 0) {
         console.warn(`[Adata] ${descartados} itens sem studentActivityUuid/uuid/id descartados.`);
+      }
+      const comNota = Object.values(novas).filter(Captura.valeNota).length;
+
+      // Guardamos o último diff relevante para futuras notificações
+      // ("nota nova lançada", "ponderada removida"). Só sobrescreve quando
+      // houve mudança, para o popup não perder o aviso na próxima captura.
+      const removidasComNota = mudancas.removidas.filter(Captura.valeNota);
+      if (mudancas.notasLancadas.length > 0 || removidasComNota.length > 0) {
+        turma.ultimasMudancas = {
+          em: Date.now(),
+          notasLancadas: mudancas.notasLancadas,
+          removidas: removidasComNota.map((item) => ({
+            uuid: Captura.chaveDoItem(item),
+            titulo: item.caption || item.title || "",
+          })),
+        };
+        console.log(
+          `[Adata] Mudanças: ${mudancas.notasLancadas.length} nota(s) lançada(s), ${removidasComNota.length} ponderada(s) removida(s).`
+        );
       }
 
       if (statusAluno) {
         turma.statusAluno = statusAluno;
         if (statusAluno.sectionCaption) turma.rotulo = String(statusAluno.sectionCaption).trim();
       }
+      // Cascata do rótulo: nome do /sections → status oficial → uuid. O
+      // /sections vem primeiro por ser o nome do MÓDULO ("GRAD IN03 -
+      // 2026-2A"), que é como o aluno se refere a ele.
+      const catalogo = armazenado.secoes[turmaUuid];
+      if (catalogo && catalogo.rotulo) turma.rotulo = catalogo.rotulo;
       if (!turma.rotulo) turma.rotulo = turmaUuid.slice(0, 8);
       turma.ultimaCaptura = Date.now();
+      // ultimaVisita ≠ ultimaCaptura: só a captura PASSIVA significa que o
+      // aluno estava olhando esta turma. A varredura ativa passa por todas as
+      // turmas a cada recarga e deixaria a última varrida como "mais recente"
+      // — era isso que fazia o popup abrir num módulo que não estava aberto.
+      if (origem !== "ativa") turma.ultimaVisita = Date.now();
       armazenado.capturas[turmaUuid] = turma;
 
       console.log(
-        `[Adata] ${atividades.length} itens via "${caminho}" (${comNota} valem nota) → turma ${turma.rotulo} (${url})`
+        `[Adata] ${atividades.length} itens via "${caminho}" (${snapshot ? "snapshot" : "merge"}, ${comNota} valem nota) → turma ${turma.rotulo} (${url})`
       );
 
       const urls = new Set(armazenado.urlsCapturadas);
       urls.add(url);
 
+      // Fila de avisos ainda não vistos. Só cresce com nota nova e só encolhe
+      // quando o popup confirma que mostrou (ADATA_NOVIDADES_VISTAS).
+      const novidades = Captura.atualizarNovidades(armazenado.novidades, {
+        turmaUuid,
+        atividades: novas,
+        notasLancadas: mudancas.notasLancadas,
+        agora: Date.now(),
+      });
+
       const gravacao = {
         capturas: armazenado.capturas,
         urlsCapturadas: [...urls],
         ultimaCaptura: Date.now(),
+        novidades,
       };
       // turmaAtiva segue a NAVEGAÇÃO do aluno: só a captura passiva (a
       // própria Adalove pediu esses dados — a turma está aberta na tela)
@@ -237,9 +344,13 @@ function processarPayload(url, payload, origem) {
       await chrome.storage.local.set(gravacao);
       // Chaves do formato antigo (pool único) — removidas para não confundir
       // diagnóstico; o formato por turma é a única fonte a partir daqui.
-      await chrome.storage.local.remove(["autoestudos", "notas", "statusAluno"]);
+      // Chaves mortas de formatos anteriores (pool único e o antigo mapa
+      // só-de-nomes, substituído pelo catálogo `secoes`).
+      await chrome.storage.local.remove([
+        "autoestudos", "notas", "statusAluno", "rotulosTurmas",
+      ]);
 
-      atualizarBadge(Object.keys(turma.atividades).length);
+      atualizarBadge(novidades.length);
     })
     .catch((erro) => console.error("[Adata] Erro ao processar payload:", erro));
 
@@ -309,6 +420,24 @@ chrome.runtime.onMessage.addListener((mensagem, _remetente, sendResponse) => {
           ultimaCaptura: dados.ultimaCaptura,
         })
       );
+    return true;
+  }
+
+  // O popup informa quais avisos acabou de mostrar: eles saem do storage e o
+  // badge passa a contar só o que sobrou. Antes só o badge zerava; como a
+  // lista continuava guardada, o cartão voltava a cada abertura e o próximo
+  // payload recolocava o número antigo no ícone.
+  // Entra na fila de escrita para não ser desfeito por uma captura simultânea.
+  if (mensagem.type === "ADATA_NOVIDADES_VISTAS") {
+    filaDeEscrita = filaDeEscrita
+      .then(async () => {
+        const { novidades } = await chrome.storage.local.get({ novidades: [] });
+        const restantes = Captura.removerVistas(novidades, mensagem.chaves);
+        await chrome.storage.local.set({ novidades: restantes });
+        atualizarBadge(restantes.length);
+      })
+      .catch((erro) => console.error("[Adata] Erro ao marcar notas vistas:", erro));
+    filaDeEscrita.then(() => sendResponse({ ok: true }));
     return true;
   }
 

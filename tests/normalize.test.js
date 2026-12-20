@@ -206,3 +206,24 @@ describe("normalizarAtividades", () => {
     expect(normalizarAtividades(undefined)).toEqual([]);
   });
 });
+
+describe("estaFeito", () => {
+  const { estaFeito } = require("../src/normalize");
+
+  test("sem marca, segue a coluna da Adalove", () => {
+    expect(estaFeito(3)).toBe(true);
+    expect(estaFeito(1)).toBe(false);
+    expect(estaFeito(undefined)).toBe(false);
+  });
+
+  test("a marca vence enquanto o card não muda de coluna", () => {
+    expect(estaFeito(1, { valor: true, base: 1 })).toBe(true);
+    expect(estaFeito(3, { valor: false, base: 3 })).toBe(false);
+    expect(estaFeito(undefined, { valor: true, base: null })).toBe(true);
+  });
+
+  test("card que mudou de coluna depois da marca volta a seguir a Adalove", () => {
+    expect(estaFeito(3, { valor: false, base: 1 })).toBe(true);
+    expect(estaFeito(1, { valor: true, base: 3 })).toBe(false);
+  });
+});

@@ -1,6 +1,6 @@
 # Política de Privacidade — Adata
 
-_Última atualização: julho de 2026_
+_Última atualização: dezembro de 2026_
 
 ## Resumo
 
@@ -21,7 +21,10 @@ navegador dele. Nos dois casos guarda localmente:
 - os cards de autoestudo (título, semana, professor, descrição, link);
 - os registros de notas e pesos das avaliações;
 - as URLs das chamadas capturadas e o horário da última captura;
-- valores de presença informados manualmente pelo aluno no popup.
+- os registros de presença dos encontros;
+- o histórico de módulos: nome, nota, presença, situação e CRA;
+- escolhas feitas na extensão: notas simuladas, metas, atividades marcadas
+  como feitas, módulos ocultos e tema.
 
 ## Onde os dados ficam
 
@@ -44,6 +47,7 @@ usuário o colar em outro lugar.
 | Permissão | Motivo |
 | --- | --- |
 | `storage` | Guardar os dados capturados localmente. |
+| `sidePanel` | Abrir a extensão ao lado da página, quando o aluno pede. |
 | Acesso a `adalove.inteli.edu.br` | Rodar o script de captura apenas nesse site. |
 | Acesso a `apiv2.inteli.edu.br` | Identificar as respostas da API de dados acadêmicos. |
 
@@ -51,8 +55,8 @@ Nenhuma outra permissão é solicitada.
 
 ## Remoção dos dados
 
-Desinstalar a extensão remove todos os dados armazenados. Eles também podem
-ser apagados em `chrome://extensions` → Adata → "Limpar dados".
+Na aba Exportar, "Apagar todos os dados" remove tudo o que foi capturado e as
+escolhas salvas. Desinstalar a extensão também remove todos os dados.
 
 ## Contato
 

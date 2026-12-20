@@ -34,14 +34,14 @@ content scripts automaticamente. Sempre, nesta ordem:
    morre com a atualização ("Extension context invalidated") e só volta com
    o refresh da página.
 
-O rodapé do popup mostra o autodiagnóstico: versão ativa do worker, turmas
-capturadas e última captura. Se aparecer "Extensão desatualizada em
-execução", é exatamente este caso.
+O rodapé do popup mostra a versão ativa do worker. Se no lugar dela aparecer
+"Recarregue o Adata em chrome://extensions", é exatamente este caso.
 
 ## Rodando os testes
 
-Os módulos de lógica (`normalize.js`, `export.js`, `notas.js`) são puros —
-sem nenhuma Chrome API — e rodam isolados em Node:
+Os módulos de lógica (`normalize.js`, `export.js`, `notas.js`, `captura.js`,
+`xlsx.js`) são puros, sem nenhuma Chrome API, e rodam isolados em Node. O
+service worker e o interceptor são testados com um navegador simulado:
 
 ```bash
 npm install
@@ -61,9 +61,11 @@ Página Adalove (contexto MAIN)
 │  resposta original, intacta.
 │
 │  CAPTURA ATIVA: além da interceptação passiva, a cada carga da
-│  Adalove o interceptor dispara ele mesmo /sections e
-│  /sections/{uuid}/userdata com a sessão do próprio aluno — a
-│  resposta passa pelo fetch já interceptado e cai no fluxo normal.
+│  Adalove o interceptor dispara ele mesmo /sections,
+│  /sections/{uuid}/userdata e /student-curriculums/student-record
+│  com a sessão do próprio aluno. Usa o fetch ORIGINAL e repassa a
+│  resposta marcada como "ativa", para o background não confundir a
+│  varredura com a navegação do aluno.
 │  Garante dados frescos em qualquer recarga, sem depender de o
 │  aluno visitar a Vida Acadêmica.
 ▼
@@ -81,16 +83,19 @@ Service worker
 │  defensiva (vários caminhos comuns + varredura recursiva), exigindo
 │  studentActivityUuid nos itens — outros endpoints também devolvem
 │  arrays de objetos (turmas, posts, notificações) e não podem entrar.
-│  Agrupa POR TURMA (sectionUuid) e faz MERGE por studentActivityUuid
-│  — capturas se acumulam, nunca se perdem ao navegar, e módulos
-│  diferentes não misturam médias. Atualiza o badge do ícone.
+│  Agrupa POR TURMA (sectionUuid). O /userdata é um retrato completo
+│  e SUBSTITUI os cards da turma, então o que a Adalove apagou some
+│  daqui também; outros endpoints fazem MERGE por
+│  studentActivityUuid. Atualiza o badge do ícone.
 ▼
 chrome.storage.local
 │
 │  capturas: { [sectionUuid]: { rotulo, atividades (uuid → bruto),
-│  statusAluno, ultimaCaptura } }, turmaAtiva, urlsCapturadas.
+│  statusAluno, ultimaCaptura } }, secoes, historico, novidades.
+│  preferencias (simulação, meta, checklist, módulos ocultos) é a
+│  única chave escrita pela interface: uma captura nunca a desfaz.
 ▼
-Popup
+Popup (720×600) ou painel lateral: o mesmo popup.html
 │
 │  src/popup.js + módulos puros:
 │  - normalize.js  → dedupe, eixo (cascata de 3 fontes), semana, ordenação
@@ -143,8 +148,20 @@ módulo, não constantes.
   for um dos cinco eixos válidos) → mapa professor→eixo (rede de segurança
   frágil, documentada em `normalize.js`) → `"Orientação"` (na API real, card
   sem eixo é atividade de orientação).
-- **Permissões mínimas.** Só `storage` + host permissions dos dois domínios
+- **Permissões mínimas.** Só `storage`, `sidePanel` + host permissions dos dois domínios
   do Inteli. Sem `downloads`, sem `history`, sem `tabs`.
+
+## v4.3 — entregue
+
+- **Interface nova**: popup maior, tema claro e escuro, e painel lateral.
+- **Aba Estudos**: checklist por semana. Parte do kanban da Adalove
+  (`status` 3 = feito). A marca do aluno fica só no navegador e vale até o
+  card mudar de coluna na Adalove.
+- **Aba Evolução**: nota por módulo e CRA, do `/student-record`.
+- **Escolhas salvas**: simulação, meta, participação e módulos ocultos. Uma
+  nota simulada é descartada quando a nota real sai.
+- **Sem `.ics` de prazos**: a API devolve `date` nulo em autoestudos e
+  artefatos, só a semana. Um calendário teria datas inventadas.
 
 ## v4.1 — entregue
 
@@ -154,7 +171,7 @@ módulo, não constantes.
   uuid; `chaveJuncao()` (título normalizado) fica como 2ª camada para o dia
   em que notas e instruções vierem em registros separados.
 - **Gráfico de evolução da média**: curva SVG (vanilla, sem lib) da média
-  ponderada acumulada semana a semana, na aba Notas
+  ponderada acumulada semana a semana, hoje na aba Evolução
   (`evolucaoPorSemana()` em `notas.js`).
 - **Captura ativa**: dados frescos a cada recarga da Adalove (ver
   arquitetura acima).

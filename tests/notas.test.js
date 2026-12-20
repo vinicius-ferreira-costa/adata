@@ -90,12 +90,12 @@ describe("normalizarAvaliacoes", () => {
     const resultado = normalizarAvaliacoes([
       { studentActivityUuid: "p", type: 11, gradeWeight: 3 },
       { studentActivityUuid: "art", type: 21, gradeWeight: 2 },
-      { studentActivityUuid: "aula", type: 1, gradeWeight: 20 },
+      { studentActivityUuid: "prova", type: 1, gradeWeight: 20 },
     ]);
     const porUuid = Object.fromEntries(resultado.map((a) => [a.uuid, a.categoria]));
     expect(porUuid.p).toBe("Ponderada");
     expect(porUuid.art).toBe("Artefato");
-    expect(porUuid.aula).toBe("Aula");
+    expect(porUuid.prova).toBe("Prova"); // encontro que vale nota é a prova
   });
 });
 
@@ -305,17 +305,17 @@ describe("juntarComInstrucoes — junção nota↔instrução (v4.1)", () => {
 
 describe("calcularFrequencia — attendance1..3 dos cards", () => {
   // Helper: card de encontro com três slots de check-in.
-  const encontro = (a1, a2, a3) => ({ attendance1: a1, attendance2: a2, attendance3: a3 });
+  const encontro = (a1, a2, a3) => ({ type: 2, attendance1: a1, attendance2: a2, attendance3: a3 });
 
   test("conta check-ins, faltas e presenças (10=presente, 0=falta, -1=n/a)", () => {
     const freq = calcularFrequencia([
       encontro(10, 10, 10), // 3 presenças
       encontro(10, 0, 10),  // 1 falta
-      encontro(-1, -1, -1), // não conta
-      { caption: "card sem attendance" },
+      encontro(-1, -1, -1), // aula por vir: só entra no total
+      { type: 11, attendance1: -1, attendance2: -1, attendance3: -1 }, // autoestudo
     ]);
-    expect(freq.totalCheckins).toBe(6);
-    expect(freq.presentes).toBe(5);
+    expect(freq.totalCheckins).toBe(9);
+    expect(freq.presencas).toBe(5);
     expect(freq.faltas).toBe(1);
   });
 
@@ -343,9 +343,38 @@ describe("calcularFrequencia — attendance1..3 dos cards", () => {
     expect(freq.estourou).toBe(true);
   });
 
+  test("aula futura nunca vira falta, mas conta no total (0 ou -1 dá no mesmo)", () => {
+    const agora = Date.parse("2026-11-01T12:00:00Z");
+    const passada = { ...encontro(10, 0, 10), date: "2026-10-20T07:00:00.000Z" };
+    const futura = (slot) => ({ ...encontro(slot, slot, slot), date: "2026-11-20T07:00:00.000Z" });
+
+    for (const slot of [0, -1]) {
+      const freq = calcularFrequencia([passada, ...Array(9).fill(futura(slot))], { agora });
+      expect(freq.faltas).toBe(1);
+      expect(freq.totalCheckins).toBe(30);
+      expect(freq.limite).toBe(6);
+      expect(freq.estourou).toBe(false);
+    }
+  });
+
   test("sem nenhum check-in nos dados retorna null (sem captura ainda)", () => {
     expect(calcularFrequencia([])).toBeNull();
     expect(calcularFrequencia([{ caption: "só instrução" }])).toBeNull();
     expect(calcularFrequencia(null)).toBeNull();
+  });
+});
+
+describe("restaurarSimulacao", () => {
+  const { restaurarSimulacao } = require("../src/notas");
+  const avaliacoes = [{ uuid: "a", nota: null }, { uuid: "b", nota: 8 }];
+
+  test("mantém hipótese cuja nota real não mudou", () => {
+    expect(restaurarSimulacao({ a: { valor: 9, base: null } }, avaliacoes)).toEqual({ a: 9 });
+  });
+
+  test("descarta quando a nota real saiu ou a avaliação sumiu", () => {
+    const salva = { b: { valor: 10, base: null }, removida: { valor: 5, base: null } };
+    expect(restaurarSimulacao(salva, avaliacoes)).toEqual({});
+    expect(restaurarSimulacao(undefined, avaliacoes)).toEqual({});
   });
 });
