@@ -6,7 +6,7 @@ _Última atualização: dezembro de 2026_
 
 **Nenhum dado do aluno sai do navegador. Nunca.**
 
-A Adata não possui servidor, não faz chamadas de rede próprias, não usa
+A Adata não possui servidor, só consulta a API do próprio Inteli, não usa
 serviços de analytics e não compartilha informação com terceiros — nem com
 os desenvolvedores da extensão.
 
@@ -25,6 +25,10 @@ navegador dele. Nos dois casos guarda localmente:
 - o histórico de módulos: nome, nota, presença, situação e CRA;
 - escolhas feitas na extensão: notas simuladas, metas, atividades marcadas
   como feitas, módulos ocultos e tema.
+
+A API também devolve o motivo e o protocolo de abonos de falta, o feedback dos
+professores e as respostas e anotações do aluno. A extensão **descarta** esses
+campos antes de gravar, e apaga os que versões anteriores tenham guardado.
 
 ## Onde os dados ficam
 

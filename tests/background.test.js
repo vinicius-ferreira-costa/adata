@@ -14,8 +14,7 @@ const SRC = path.join(__dirname, "..", "src");
 const TURMA = "aaaaaaaabbbbccccdddd111122223333";
 const URL_USERDATA = `https://apiv2.inteli.edu.br/sections/${TURMA}/userdata`;
 
-function criarWorker() {
-  const dados = {};
+function criarWorker(dados = {}) {
   const badge = { texto: "" };
   let aoReceber;
   const copia = (v) => JSON.parse(JSON.stringify(v));
@@ -90,4 +89,25 @@ test("ponderada removida some do storage e leva o aviso junto", async () => {
   await w.capturar([ponderada("a", "8")]);
   expect(Object.keys(w.dados.capturas[TURMA].atividades)).toEqual(["a"]);
   expect(w.badge.texto).toBe("");
+});
+
+test("dados de abono não são gravados, e os já salvos são apagados", async () => {
+  const salvo = { ...ponderada("velho", "8"), ticketNumber: "SEGREDO" };
+  const w = criarWorker({
+    capturas: { antiga: { rotulo: "M1", statusAluno: null, atividades: { velho: salvo } } },
+  });
+  await w.enviar({
+    type: "ADATA_PAYLOAD",
+    url: URL_USERDATA,
+    origem: "ativa",
+    payload: {
+      activities: [{ ...ponderada("p", "9"), absenceAllowanceReason: "SEGREDO", activityFeedback: "SEGREDO" }],
+      studentStatus: { studentStatus: "ok", statusComments: "SEGREDO" },
+    },
+  });
+
+  expect(JSON.stringify(w.dados)).not.toContain("SEGREDO");
+  expect(w.dados.capturas.antiga.atividades.velho.gradeResult).toBe("8");
+  expect(w.dados.capturas[TURMA].atividades.p.gradeResult).toBe("9");
+  expect(w.dados.capturas[TURMA].statusAluno).toEqual({ studentStatus: "ok" });
 });
