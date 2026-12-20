@@ -224,3 +224,32 @@ describe("extrairHistorico — /student-record", () => {
     expect(extrairHistorico(null)).toBeNull();
   });
 });
+
+describe("dados sensíveis", () => {
+  const { semDadosSensiveis, limparCapturas } = require("../src/captura");
+  const sensiveis = {
+    absenceAllowanceReason: "x", absenceAllowanceUuid: "x", ticketNumber: "x",
+    allowancePeriod1: { absenceAllowanceReason: "x" }, allowancePeriodnull: {}, absencePeriod: 1,
+    activityFeedback: "x", activityFeedbackGroup: "x", studyAnswer: "x", activityNotes: "x",
+    statusComments: "x", details: "x",
+  };
+  const uteis = {
+    uuid: "a", caption: "Card", description: "d", gradeWeight: 4, gradeResult: "8",
+    attendance1: 10, status: 3, date: null, studyQuestion: "q",
+  };
+
+  test("remove só os sensíveis e não altera a entrada", () => {
+    const entrada = { ...uteis, ...sensiveis };
+    expect(semDadosSensiveis(entrada)).toEqual(uteis);
+    expect(entrada.ticketNumber).toBe("x");
+    expect(semDadosSensiveis(null)).toBeNull();
+  });
+
+  test("limparCapturas limpa cards e status, e devolve null se não há nada", () => {
+    const sujas = { T: { rotulo: "M", statusAluno: { active: 1, details: "x" }, atividades: { a: { ...uteis, ...sensiveis } } } };
+    const limpas = limparCapturas(sujas);
+    expect(limpas).toEqual({ T: { rotulo: "M", statusAluno: { active: 1 }, atividades: { a: uteis } } });
+    expect(limparCapturas(limpas)).toBeNull();
+    expect(limparCapturas({})).toBeNull();
+  });
+});

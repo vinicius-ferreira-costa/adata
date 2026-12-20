@@ -28,6 +28,49 @@ function chaveDoItem(item) {
   return item.studentActivityUuid || item.uuid || item.id || null;
 }
 
+/**
+ * Campos que a Adalove manda e a extensão não usa, mas que falam demais do
+ * aluno: motivo e protocolo de abono (podem revelar dado de saúde), feedback
+ * dos professores, respostas e anotações. Nunca chegam ao storage.
+ */
+const CAMPOS_SENSIVEIS =
+  /^(absenceAllowance|allowancePeriod|absencePeriod|ticketNumber|activityFeedback|activityPositivePoints|activityNegativePoints|activityRating|activityNotes|activityTags|studyAnswer|statusComments|details$)/;
+
+/** Cópia do objeto sem os campos sensíveis (o próprio objeto, se não houver). */
+function semDadosSensiveis(objeto) {
+  if (!objeto || typeof objeto !== "object") return objeto;
+  const campos = Object.entries(objeto);
+  const permitidos = campos.filter(([campo]) => !CAMPOS_SENSIVEIS.test(campo));
+  return permitidos.length === campos.length ? objeto : Object.fromEntries(permitidos);
+}
+
+/**
+ * Limpa capturas gravadas por versões que guardavam o card inteiro.
+ *
+ * @returns {object|null} capturas limpas, ou null se não havia o que limpar.
+ */
+function limparCapturas(capturas) {
+  let mudou = false;
+  const limpar = (objeto) => {
+    const limpo = semDadosSensiveis(objeto);
+    if (limpo !== objeto) mudou = true;
+    return limpo;
+  };
+  const limpas = Object.fromEntries(
+    Object.entries(capturas || {}).map(([uuid, turma]) => [
+      uuid,
+      {
+        ...turma,
+        statusAluno: limpar(turma.statusAluno),
+        atividades: Object.fromEntries(
+          Object.entries(turma.atividades || {}).map(([chave, item]) => [chave, limpar(item)])
+        ),
+      },
+    ])
+  );
+  return mudou ? limpas : null;
+}
+
 /** Item vale nota quando o VALOR do peso é > 0 (todo card tem a chave). */
 function valeNota(item) {
   const peso = Number(item.gradeWeight ?? item.weight ?? item.peso ?? 0);
@@ -100,7 +143,7 @@ function aplicarAtividades(anteriores, atividades, { snapshot }) {
         mudancas.notasLancadas.push({ uuid: chave, anterior, atual });
       }
     }
-    resultado[chave] = item;
+    resultado[chave] = semDadosSensiveis(item);
   }
 
   // Snapshot que não rendeu NENHUM item identificável é mais provavelmente
@@ -220,6 +263,8 @@ const API_CAPTURA = {
   chaveDaNovidade,
   removerVistas,
   extrairHistorico,
+  semDadosSensiveis,
+  limparCapturas,
 };
 
 if (typeof module !== "undefined" && module.exports) {

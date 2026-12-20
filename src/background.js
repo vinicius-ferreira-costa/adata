@@ -296,7 +296,7 @@ function processarPayload(url, payload, origem) {
       }
 
       if (statusAluno) {
-        turma.statusAluno = statusAluno;
+        turma.statusAluno = Captura.semDadosSensiveis(statusAluno);
         if (statusAluno.sectionCaption) turma.rotulo = String(statusAluno.sectionCaption).trim();
       }
       // Cascata do rótulo: nome do /sections → status oficial → uuid. O
@@ -393,10 +393,22 @@ async function migrarFormatoAntigo() {
   console.log(`[Adata] Migração: ${migrados} itens do formato antigo reagrupados por turma.`);
 }
 
+/**
+ * Até a 4.2 o card era gravado inteiro, com dados de abono e feedback. Turmas
+ * encerradas podem não ser recapturadas, então limpamos o que já está salvo.
+ * Sem nada a limpar, não escreve.
+ */
+async function limparDadosSensiveis() {
+  const { capturas } = await chrome.storage.local.get({ capturas: {} });
+  const limpas = Captura.limparCapturas(capturas);
+  if (limpas) await chrome.storage.local.set({ capturas: limpas });
+}
+
 // Entra na fila de escrita para não competir com capturas simultâneas.
-filaDeEscrita = filaDeEscrita.then(migrarFormatoAntigo).catch((erro) =>
-  console.error("[Adata] Erro na migração:", erro)
-);
+filaDeEscrita = filaDeEscrita
+  .then(migrarFormatoAntigo)
+  .then(limparDadosSensiveis)
+  .catch((erro) => console.error("[Adata] Erro na migração:", erro));
 
 // ---------------------------------------------------------------------------
 // Mensagens

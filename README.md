@@ -142,6 +142,7 @@ módulo, não constantes.
 ### Decisões de projeto
 
 - **Dados brutos no storage, normalização no popup.** Guardar o JSON cru
+  (menos os campos sensíveis, descartados em `captura.js`)
   permite reprocessar e evoluir a normalização sobre capturas antigas sem
   exigir recaptura do aluno.
 - **Eixo nunca é chutado.** A cascata é: campo estruturado do payload (só se

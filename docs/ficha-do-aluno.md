@@ -238,8 +238,8 @@ entra no total do módulo e nunca conta como falta, venha `0` ou `-1`.
 
 ## 6. Privacidade
 
-A Adata guarda cada activity inteira. Isso inclui motivo e protocolo de abono
-(podem revelar dado de saúde), feedbacks e respostas do aluno, que a
-`PRIVACY.md` não lista. Recomendação: descartar `absenceAllowance*`,
-`allowancePeriod*` e `ticketNumber` antes de gravar. `students[]` hoje não é
-persistido e deve continuar assim.
+A Adata descarta, antes de gravar, os campos de abono (podem revelar dado de
+saúde), feedback, resposta e anotação. A lista fica em `CAMPOS_SENSIVEIS`, em
+`src/captura.js`. `students[]` não é persistido e deve continuar assim. Ao usar
+um campo novo da API, conferir se ele precisa entrar nessa lista ou na
+`PRIVACY.md`.
