@@ -172,6 +172,9 @@ const EIXO_SEM_EIXO = "Orientação";
  *   type 11 + gradeWeight > 0 → Ponderada (autoestudo que vale nota)
  *   type 11                   → Autoestudo
  *   type 21                   → Artefato (entrega de projeto)
+ *   type 1 ou 2 + gradeWeight > 0 → Prova (o único encontro que vale nota;
+ *                               conferido em três módulos, sempre o card
+ *                               chamado "Prova" da semana 9)
  *   type 1 ou 2               → Encontro (aula, workshop, evento)
  *   qualquer outro            → Outro (nunca escondemos card por tipo novo)
  */
@@ -180,11 +183,11 @@ function tipoDoCard(atividade) {
   const peso = Number(atividade && atividade.gradeWeight) || 0;
   if (type === 11) return peso > 0 ? "Ponderada" : "Autoestudo";
   if (type === 21) return "Artefato";
-  if (type === 1 || type === 2) return "Encontro";
+  if (type === 1 || type === 2) return peso > 0 ? "Prova" : "Encontro";
   return "Outro";
 }
 
-const TIPOS_CARD = ["Autoestudo", "Ponderada", "Artefato", "Encontro", "Outro"];
+const TIPOS_CARD = ["Autoestudo", "Ponderada", "Artefato", "Prova", "Encontro", "Outro"];
 
 /**
  * Extrai o número da semana de um folderCaption tipo "Semana 09" → 9.

@@ -1,153 +1,746 @@
 /*
- * popup.css — estilo do popup.
+ * popup.css — sistema visual do popup.
  *
- * Dark mode via variáveis CSS + prefers-color-scheme: o popup segue o tema
- * do sistema sem JavaScript nem toggle manual.
+ * Três decisões que sustentam o resto do arquivo:
+ *
+ * 1. TOKENS, não valores soltos. Cor, espaçamento e raio vivem em custom
+ *    properties; o modo escuro é só uma redefinição dos mesmos tokens. Foi o
+ *    que acabou com o desalinhamento da v4.0, onde cada bloco inventava o
+ *    próprio padding.
+ * 2. ESCALA TIPOGRÁFICA FECHADA (11 / 12 / 13 / 15 / 28). Números grandes usam
+ *    tabular-nums para não "dançar" quando o valor muda na simulação.
+ * 3. CABEÇALHO, ABAS E RODAPÉ FIXOS; só o miolo rola. Num popup de 600px de
+ *    altura, perder a navegação ao rolar é o que mais dava sensação de
+ *    bagunça.
  */
 
 :root {
+  /* Superfícies e texto */
   --fundo: #ffffff;
-  --fundo-2: #f4f5f7;
-  --texto: #1c1e21;
-  --texto-sutil: #6b7280;
-  --borda: #d7dade;
-  --acento: #6d28d9;
+  --superficie: #f7f8fa;
+  --superficie-2: #eef0f4;
+  --borda: #e3e6eb;
+  --borda-forte: #cfd4dd;
+  --texto: #14161a;
+  --texto-sutil: #697182;
+
+  /* Semântica */
+  --acento: #6d3ff5;
+  --acento-suave: rgba(109, 63, 245, 0.14);
   --acento-texto: #ffffff;
-  --perigo: #dc2626;
-  --alerta: #d97706;
-  --ok: #16a34a;
+  --ok: #10a36a;
+  --ok-suave: rgba(16, 163, 106, 0.14);
+  --alerta: #b7791f;
+  --alerta-suave: rgba(183, 121, 31, 0.14);
+  --perigo: #d64545;
+  --perigo-suave: rgba(214, 69, 69, 0.14);
+
+  /* Espaçamento e forma */
+  --gap-1: 4px;
+  --gap-2: 8px;
+  --gap-3: 12px;
+  --gap-4: 16px;
+  --raio: 10px;
+  --raio-controle: 8px;
+  --sombra: 0 1px 2px rgba(15, 17, 21, 0.06);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --fundo: #17181c;
-    --fundo-2: #23252b;
-    --texto: #e7e9ee;
-    --texto-sutil: #9aa1ad;
-    --borda: #3a3d45;
-    --acento: #8b5cf6;
-    --acento-texto: #ffffff;
-    --perigo: #f87171;
+    --fundo: #0f1115;
+    --superficie: #171a21;
+    --superficie-2: #1f2430;
+    --borda: #272c37;
+    --borda-forte: #39414f;
+    --texto: #e8eaf0;
+    --texto-sutil: #8e96a6;
+
+    --acento: #8b6dff;
+    --acento-suave: rgba(139, 109, 255, 0.18);
+    --ok: #34d399;
+    --ok-suave: rgba(52, 211, 153, 0.16);
     --alerta: #fbbf24;
-    --ok: #4ade80;
+    --alerta-suave: rgba(251, 191, 36, 0.16);
+    --perigo: #f87171;
+    --perigo-suave: rgba(248, 113, 113, 0.16);
+    --sombra: none;
   }
 }
 
 * { box-sizing: border-box; }
 
 body {
-  width: 420px;
+  position: relative; /* âncora do painel de novidades da versão */
+  width: 400px;
   margin: 0;
-  padding: 12px;
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   font-size: 13px;
+  line-height: 1.45;
   color: var(--texto);
   background: var(--fundo);
+  -webkit-font-smoothing: antialiased;
 }
 
-header {
+h1, h2, p, ul, fieldset, figure { margin: 0; }
+ul { list-style: none; padding: 0; }
+
+.oculto { display: none !important; }
+
+.sutil {
+  color: var(--texto-sutil);
+  font-size: 11px;
+}
+
+/* --------------------------------------------------------------------------
+   Cabeçalho
+   -------------------------------------------------------------------------- */
+
+.cabecalho {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 2px;
+  gap: var(--gap-2);
+  padding: var(--gap-3) var(--gap-4);
+  border-bottom: 1px solid var(--borda);
 }
-#seletor-turma { max-width: 240px; }
-#ultima-captura { margin: 0 0 8px; }
 
-h1 { font-size: 18px; margin: 0; }
-h2 { font-size: 14px; margin: 14px 0 6px; }
+.marca { display: flex; align-items: center; gap: var(--gap-2); min-width: 0; }
 
-.sutil { color: var(--texto-sutil); font-size: 11px; font-weight: normal; }
-.credito {
-  margin: 4px 0 0;
-  text-align: center;
+/* Logo do Adata — o mesmo PNG que a extensão usa como ícone na loja e na
+   barra do Chrome, para não existirem duas versões da marca. */
+.marca-simbolo {
+  display: block;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  border-radius: 7px;
+  object-fit: cover;
+}
+
+.marca-texto { min-width: 0; }
+
+h1 {
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+/* Nome do módulo: uma linha só, com reticências — títulos da Adalove são
+   longos ("Módulo 03: Lógica para predição com inteligência artificial"). */
+.turma-nome {
+  font-size: 11px;
   color: var(--texto-sutil);
-  font-size: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 230px;
 }
-.oculto { display: none !important; }
 
-/* Abas */
-.abas { display: flex; gap: 4px; border-bottom: 1px solid var(--borda); }
-.aba {
-  padding: 6px 14px;
+/* Seletor de módulo: discreto por design. É saída de emergência, não o
+   caminho normal — a turma certa deve ser detectada sozinha. */
+.seletor-turma {
+  max-width: 234px;
   border: none;
+  background: none;
+  padding: 0;
+  font-size: 11px;
+  color: var(--texto-sutil);
+  cursor: pointer;
+}
+.seletor-turma:hover { color: var(--texto); }
+
+.carimbo {
+  font-size: 10px;
+  color: var(--texto-sutil);
+  text-align: right;
+  flex: none;
+}
+
+/* --------------------------------------------------------------------------
+   Abas
+   -------------------------------------------------------------------------- */
+
+.abas {
+  display: flex;
+  gap: var(--gap-1);
+  padding: var(--gap-2) var(--gap-4) 0;
+  border-bottom: 1px solid var(--borda);
+}
+
+.aba {
+  flex: 1;
+  padding: var(--gap-2) 0 10px;
+  border: none;
+  /* Zera o raio herdado da regra global de `button`: com 8px de raio o
+     border-bottom da aba ativa virava um traço curvado nas pontas. */
+  border-radius: 0;
   background: none;
   color: var(--texto-sutil);
   font: inherit;
+  font-size: 12px;
+  font-weight: 550;
   cursor: pointer;
   border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  transition: color 0.15s;
 }
-.aba.ativa { color: var(--texto); border-bottom-color: var(--acento); font-weight: 600; }
+.aba:hover { color: var(--texto); }
+.aba.ativa { color: var(--texto); border-bottom-color: var(--acento); }
+.aba:focus-visible { outline: 2px solid var(--acento); outline-offset: -2px; border-radius: 4px; }
 
-.painel { padding-top: 10px; }
+/* --------------------------------------------------------------------------
+   Miolo rolável
+   -------------------------------------------------------------------------- */
 
-/* Frequência — formato próprio: barra de presença + margem de faltas. */
-.cartao-frequencia {
-  background: var(--fundo-2);
+.conteudo {
+  max-height: 430px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--gap-3) var(--gap-4);
+}
+
+.painel { display: flex; flex-direction: column; gap: var(--gap-3); }
+
+/* --------------------------------------------------------------------------
+   Cartões
+   -------------------------------------------------------------------------- */
+
+.cartao {
+  background: var(--superficie);
   border: 1px solid var(--borda);
-  border-radius: 8px;
-  padding: 10px;
-  margin-bottom: 10px;
+  border-radius: var(--raio);
+  padding: var(--gap-3);
+  box-shadow: var(--sombra);
 }
-.freq-topo { display: flex; justify-content: space-between; align-items: baseline; }
-.freq-titulo { font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.4px; }
-.freq-percentual { font-size: 18px; font-weight: 700; }
-.freq-percentual.ok { color: var(--ok); }
-.freq-percentual.alerta { color: var(--alerta); }
-.freq-percentual.risco { color: var(--perigo); }
-.freq-barra {
-  height: 6px;
-  border-radius: 3px;
-  background: var(--borda);
-  margin: 8px 0 6px;
+
+.cartao.destaque { border-color: var(--borda-forte); }
+
+.rotulo-cartao {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--texto-sutil);
+  margin-bottom: var(--gap-2);
+}
+
+/* Número protagonista do cartão. tabular-nums: a largura não muda quando o
+   valor muda, então nada "pula" durante a simulação. */
+.valor-hero {
+  font-size: 28px;
+  font-weight: 680;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.valor-hero small {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--texto-sutil);
+  letter-spacing: 0;
+}
+
+/* Rodapé do cartão: pares rótulo/valor alinhados nas extremidades. Substitui
+   os três spans soltos da v4.0, que nunca ficavam na mesma linha de base. */
+.rodape-cartao {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--gap-2);
+  margin-top: var(--gap-2);
+  padding-top: var(--gap-2);
+  border-top: 1px solid var(--borda);
+  font-size: 11px;
+  color: var(--texto-sutil);
+}
+.rodape-cartao strong {
+  color: var(--texto);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.pilula {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--acento-suave);
+  color: var(--acento);
+  letter-spacing: 0;
+}
+
+/* --------------------------------------------------------------------------
+   Faixa da nota (pessimista → otimista)
+   -------------------------------------------------------------------------- */
+
+.barra-faixa {
+  display: flex;
+  height: 8px;
+  margin: 10px 0 var(--gap-1);
+  border-radius: 999px;
+  background: var(--superficie-2);
   overflow: hidden;
 }
-/* A cor acompanha o risco: verde (folga) → âmbar (metade da margem gasta)
-   → vermelho (a 80% do limite de 20% de faltas, ou estourado). */
-#freq-barra-preenchida { height: 100%; border-radius: 3px; transition: width 0.3s, background 0.3s; }
-#freq-barra-preenchida.ok { background: var(--ok); }
-#freq-barra-preenchida.alerta { background: var(--alerta); }
-#freq-barra-preenchida.risco { background: var(--perigo); }
-.freq-resumo { margin: 4px 0 6px; }
-.freq-aviso { margin: 2px 0 4px; font-weight: 600; }
-.freq-aviso.alerta { color: var(--alerta); }
-.freq-aviso.risco { color: var(--perigo); }
-.freq-detalhes { display: flex; gap: 14px; color: var(--texto-sutil); font-size: 12px; }
-.freq-detalhes strong { color: var(--texto); }
-
-/* Busca */
-#busca {
-  width: 100%;
-  font: inherit;
-  color: var(--texto);
-  background: var(--fundo-2);
-  border: 1px solid var(--borda);
-  border-radius: 6px;
-  padding: 6px 8px;
-  margin-bottom: 10px;
+/* Sólido = já garantido; listrado = ainda em jogo. A leitura fica óbvia sem
+   precisar de legenda. */
+.faixa-garantida { background: var(--acento); transition: width 0.35s ease; }
+.faixa-em-jogo {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--acento-suave) 0 5px,
+    transparent 5px 10px
+  );
+  border-right: 1px solid var(--acento);
+  transition: width 0.35s ease;
 }
 
-/* Status oficial (aba Notas) */
-.status-oficial {
-  background: var(--fundo-2);
-  border: 1px solid var(--borda);
-  border-radius: 8px;
-  padding: 8px 10px;
-  margin-bottom: 10px;
+.escala {
+  display: flex;
+  justify-content: space-between;
+  font-size: 9px;
+  color: var(--texto-sutil);
+  font-variant-numeric: tabular-nums;
+  margin-bottom: var(--gap-2);
+}
+
+/* --------------------------------------------------------------------------
+   Barra simples (frequência)
+   -------------------------------------------------------------------------- */
+
+.barra {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--superficie-2);
+  overflow: hidden;
+  margin: 10px 0 var(--gap-2);
+}
+.barra-preenchida {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--ok);
+  transition: width 0.3s, background 0.3s;
+}
+.barra-preenchida.alerta { background: var(--alerta); }
+.barra-preenchida.risco { background: var(--perigo); }
+
+.valor-hero.ok { color: var(--ok); }
+.valor-hero.alerta { color: var(--alerta); }
+.valor-hero.risco { color: var(--perigo); }
+
+/* Frase-resposta do cartão de presença: o aluno lê ISTO e já sabe a situação.
+   Menor que o .valor-hero de propósito — é uma frase, não um número solto. */
+.frase-destaque {
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+.frase-destaque.alerta { color: var(--alerta); }
+.frase-destaque.risco { color: var(--perigo); }
+
+/* Pares "rótulo … valor" empilhados, valor alinhado à direita. */
+.linhas-dados { margin-top: var(--gap-2); }
+.linhas-dados li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--gap-2);
+  padding: 6px 0;
+  font-size: 12px;
+  color: var(--texto-sutil);
+  border-top: 1px solid var(--borda);
+}
+.linhas-dados strong {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--texto);
+  font-variant-numeric: tabular-nums;
+}
+
+.aviso {
+  margin-top: var(--gap-2);
+  padding: 7px 9px;
+  border-radius: var(--raio-controle);
+  font-size: 11px;
+  font-weight: 550;
+}
+.aviso.alerta { background: var(--alerta-suave); color: var(--alerta); }
+.aviso.risco { background: var(--perigo-suave); color: var(--perigo); }
+.aviso.ok { background: var(--ok-suave); color: var(--ok); }
+
+/* --------------------------------------------------------------------------
+   Novidades (notas recém-lançadas)
+   -------------------------------------------------------------------------- */
+
+.cartao-novidades { border-color: var(--acento); background: var(--acento-suave); }
+.lista-novidades { display: flex; flex-direction: column; gap: 6px; max-height: 150px; overflow-y: auto; }
+.lista-novidades li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--gap-2);
   font-size: 12px;
 }
-.status-oficial:empty { display: none; }
+.lista-novidades .titulo-novidade {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lista-novidades .nota-novidade {
+  flex: none;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--acento);
+}
 
-/* Nota pendente (ponderada sem nota lançada) */
-.badge.pendente { border-color: var(--perigo); color: var(--perigo); }
+/* --------------------------------------------------------------------------
+   Composição da nota e eixos — grades, não flex solto
+   -------------------------------------------------------------------------- */
 
-/* Gráfico de evolução da média — barras (média da semana) + linha (acumulada) */
-.bloco-grafico { margin-bottom: 10px; }
+/* grid de 3 colunas: rótulo elástico, barra elástica, número fixo à direita.
+   É o que alinha TODAS as linhas na mesma coluna, independente do tamanho do
+   texto — o problema visual mais visível da versão anterior. */
+.lista-composicao li,
+.lista-eixos li {
+  display: grid;
+  grid-template-columns: 92px 1fr 38px;
+  align-items: center;
+  gap: var(--gap-2);
+  padding: 5px 0;
+}
+.lista-composicao li + li,
+.lista-eixos li + li { border-top: 1px solid var(--borda); }
+
+.nome-linha {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nome-linha small {
+  display: block;
+  font-size: 10px;
+  color: var(--texto-sutil);
+}
+
+.trilho {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--superficie-2);
+  overflow: hidden;
+}
+.trilho > div {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--acento);
+}
+
+.valor-linha {
+  text-align: right;
+  font-size: 13px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.valor-linha.vazio-valor { color: var(--texto-sutil); font-weight: 500; }
+
+/* --------------------------------------------------------------------------
+   Métricas em grade
+   -------------------------------------------------------------------------- */
+
+/* Três colunas em 400px: os números caem para 19px e o rótulo da participação
+   é abreviado, senão a terceira célula estoura. */
+/* minmax(0, 1fr) e não 1fr: o <select> da participação tem largura intrínseca
+   e, com `1fr` puro, alargava a terceira coluna às custas das outras duas. */
+.grade-metricas {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.grade-metricas select { max-width: 100%; }
+/* Coluna com o valor colado na base: rótulos de tamanhos diferentes (um deles
+   carrega um <select>) deixavam os dois números em alturas diferentes. */
+.metrica {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  background: var(--superficie);
+  border: 1px solid var(--borda);
+  border-radius: var(--raio);
+  padding: 10px;
+}
+/* wrap: numa coluna de ~115px o <select> da participação não cabe ao lado do
+   rótulo e era cortado no meio. Quebrando para a linha de baixo ele aparece
+   inteiro, e o valor continua alinhado com os vizinhos porque a célula é um
+   flex column com justify-content: flex-end. */
+.rotulo-metrica {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--texto-sutil);
+  margin-bottom: 6px;
+}
+.metrica strong {
+  display: block;
+  font-size: 19px;
+  font-weight: 680;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Valor real, exibido sob a métrica só enquanto há simulação em curso. */
+.metrica-antes {
+  display: block;
+  margin-top: 1px;
+  font-size: 10px;
+  color: var(--texto-sutil);
+  font-variant-numeric: tabular-nums;
+}
+
+.resultado { font-size: 13px; font-weight: 600; }
+.resultado.impossivel { color: var(--perigo); }
+.resultado.garantido { color: var(--ok); }
+
+/* --------------------------------------------------------------------------
+   Títulos de seção
+   -------------------------------------------------------------------------- */
+
+.titulo-secao {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--gap-2);
+  margin-top: var(--gap-1);
+}
+h2 { font-size: 12px; font-weight: 650; }
+
+/* --------------------------------------------------------------------------
+   Listas de itens
+   -------------------------------------------------------------------------- */
+
+/* Sem altura máxima: o miolo do popup já rola, e uma segunda barra de rolagem
+   aninhada (o comportamento da v4.0) fazia a roda do mouse "prender" na
+   lista. A exceção é a prévia da exportação, que pode ter centenas de itens. */
+.lista {
+  border: 1px solid var(--borda);
+  border-radius: var(--raio);
+  background: var(--superficie);
+}
+.lista:empty { display: none; }
+
+#lista-atividades { max-height: 260px; overflow-y: auto; }
+
+.lista li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px var(--gap-2);
+}
+.lista li + li { border-top: 1px solid var(--borda); }
+
+.lista-simples li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px 0;
+  font-size: 12px;
+}
+.lista-simples li + li { border-top: 1px solid var(--borda); }
+
+.item-titulo {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.badge {
+  flex: none;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--superficie-2);
+  color: var(--texto-sutil);
+  white-space: nowrap;
+}
+.badge.pendente { background: var(--alerta-suave); color: var(--alerta); }
+
+.item-nota {
+  flex: none;
+  width: 52px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.nota-simulada {
+  border-color: var(--acento) !important;
+  background: var(--acento-suave) !important;
+}
+
+.vazio {
+  color: var(--texto-sutil);
+  text-align: center;
+  font-size: 12px;
+  padding: 24px var(--gap-2);
+  line-height: 1.6;
+}
+
+/* --------------------------------------------------------------------------
+   Controles
+   -------------------------------------------------------------------------- */
+
+select,
+input[type="text"],
+input[type="search"] {
+  font: inherit;
+  font-size: 12px;
+  color: var(--texto);
+  background: var(--fundo);
+  border: 1px solid var(--borda-forte);
+  border-radius: var(--raio-controle);
+  padding: 5px 8px;
+}
+/* O menu nativo do <select> herda cor e fundo do PRÓPRIO elemento. Os selects
+   discretos daqui (turma, participação, meta) são desenhados em
+   --texto-sutil sobre fundo transparente, e no Windows a lista abria com as
+   opções quase ilegíveis. Pintar o <option> resolve sem mexer no estado
+   fechado. */
+select option {
+  color: var(--texto);
+  background-color: var(--fundo);
+}
+
+select:focus-visible,
+input:focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--acento);
+  outline-offset: 1px;
+}
+
+/* Selects embutidos em rótulos (participação, meta): sem moldura, para
+   parecerem parte da frase em vez de um formulário. */
+.rotulo-metrica select,
+.rotulo-cartao select {
+  border: none;
+  background: var(--superficie-2);
+  color: var(--texto);
+  font-size: 10px;
+  font-weight: 650;
+  padding: 2px 4px;
+  border-radius: 5px;
+  letter-spacing: 0;
+}
+
+input[type="search"] { width: 100%; margin-bottom: var(--gap-2); }
+
+.campo-linha {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-2);
+  font-size: 12px;
+  color: var(--texto-sutil);
+}
+
+button {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  border-radius: var(--raio-controle);
+  border: 1px solid var(--borda-forte);
+  background: var(--fundo);
+  color: var(--texto);
+  padding: 7px 12px;
+  transition: background 0.15s, border-color 0.15s;
+}
+button:hover { background: var(--superficie-2); }
+
+.primario {
+  background: var(--acento);
+  border-color: var(--acento);
+  color: var(--acento-texto);
+}
+.primario:hover { background: #5b32d6; border-color: #5b32d6; }
+
+.acoes { display: flex; gap: 6px; flex-wrap: wrap; }
+.acoes button { flex: 1; }
+.acoes-grade { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.acoes-grade button { padding: 8px 4px; }
+
+/* --------------------------------------------------------------------------
+   Filtros recolhíveis
+   -------------------------------------------------------------------------- */
+
+.bloco-filtros {
+  border: 1px solid var(--borda);
+  border-radius: var(--raio);
+  background: var(--superficie);
+  padding: 0;
+}
+.bloco-filtros > summary {
+  cursor: pointer;
+  padding: 9px var(--gap-3);
+  font-size: 12px;
+  font-weight: 550;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.bloco-filtros > summary::-webkit-details-marker { display: none; }
+.bloco-filtros > summary::after {
+  content: "›";
+  color: var(--texto-sutil);
+  font-size: 15px;
+  transform: rotate(90deg);
+  transition: transform 0.2s;
+}
+.bloco-filtros[open] > summary::after { transform: rotate(-90deg); }
+.bloco-filtros[open] > summary { border-bottom: 1px solid var(--borda); }
+.bloco-filtros > *:not(summary) { margin: var(--gap-3); }
+
+fieldset {
+  border: 1px solid var(--borda);
+  border-radius: var(--raio-controle);
+  padding: var(--gap-2) 10px 10px;
+}
+legend {
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--texto-sutil);
+  padding: 0 4px;
+}
+.checkboxes { display: flex; flex-wrap: wrap; gap: 5px 12px; }
+.checkboxes label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.checkboxes input { accent-color: var(--acento); margin: 0; }
+
+/* --------------------------------------------------------------------------
+   Gráfico
+   -------------------------------------------------------------------------- */
+
 #grafico-evolucao svg { display: block; width: 100%; height: auto; }
-#grafico-evolucao .barra { fill: url(#adata-grad); }
+#grafico-evolucao .barra-grafico { fill: url(#adata-grad); }
 #grafico-evolucao .grad-topo { stop-color: var(--acento); stop-opacity: 0.95; }
-#grafico-evolucao .grad-base { stop-color: var(--acento); stop-opacity: 0.35; }
+#grafico-evolucao .grad-base { stop-color: var(--acento); stop-opacity: 0.3; }
 #grafico-evolucao .linha {
   fill: none;
   stroke: var(--ok);
@@ -155,139 +748,166 @@ h2 { font-size: 14px; margin: 14px 0 6px; }
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-#grafico-evolucao .ponto { fill: var(--ok); stroke: var(--fundo); stroke-width: 1.5; }
+#grafico-evolucao .ponto { fill: var(--ok); stroke: var(--superficie); stroke-width: 1.5; }
 #grafico-evolucao .grade { stroke: var(--borda); stroke-width: 0.5; stroke-dasharray: 3 3; }
 #grafico-evolucao .rotulo { fill: var(--texto-sutil); font-size: 9px; }
 #grafico-evolucao .valor-barra {
   fill: var(--texto);
   font-weight: 600;
-  /* Halo da cor do fundo: o número continua legível cruzando a linha. */
+  /* Halo da cor do cartão: o número continua legível cruzando a linha. */
   paint-order: stroke;
-  stroke: var(--fundo);
+  stroke: var(--superficie);
   stroke-width: 3px;
   stroke-linejoin: round;
 }
 .legenda-grafico {
   display: flex;
-  gap: 16px;
+  gap: var(--gap-4);
   justify-content: center;
-  margin-top: 4px;
-  font-size: 11px;
+  margin-top: var(--gap-1);
+  font-size: 10px;
   color: var(--texto-sutil);
 }
 .legenda-grafico span { display: inline-flex; align-items: center; gap: 5px; }
 .legenda-grafico .amostra-barra {
-  width: 10px; height: 10px; border-radius: 3px; background: var(--acento); opacity: 0.8;
+  width: 9px; height: 9px; border-radius: 3px; background: var(--acento); opacity: 0.85;
 }
 .legenda-grafico .amostra-linha {
-  width: 14px; height: 3px; border-radius: 2px; background: var(--ok);
+  width: 13px; height: 3px; border-radius: 2px; background: var(--ok);
 }
 
+/* --------------------------------------------------------------------------
+   Novidades da versão
 
-/* Contadores */
-.contadores { display: flex; gap: 8px; margin-bottom: 10px; }
-.contador {
-  flex: 1;
-  background: var(--fundo-2);
-  border-radius: 8px;
-  padding: 8px;
-  text-align: center;
+   Cobre a janela inteira em vez de empurrar o conteúdo: aparece uma única vez
+   por atualização e precisa de uma resposta antes de liberar o resto.
+   -------------------------------------------------------------------------- */
+
+/* absolute (e não fixed) sobre o body: assim o painel tem exatamente a altura
+   natural do popup, em vez de esticar até o fim da janela emulada. */
+.novidades-versao {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  padding: var(--gap-4);
+  /* Brilho do acento saindo do topo: dá profundidade sem pesar a leitura. */
+  background:
+    radial-gradient(120% 70% at 50% -10%, var(--acento-suave), transparent 70%),
+    var(--fundo);
+  animation: entrada-novidades 0.28s ease-out;
 }
-.contador strong { display: block; font-size: 20px; }
-.contador span { color: var(--texto-sutil); font-size: 11px; }
 
-/* Filtros */
-fieldset {
-  border: 1px solid var(--borda);
-  border-radius: 8px;
-  padding: 8px 10px;
-  margin: 0 0 10px;
+@keyframes entrada-novidades {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
 }
-legend { font-size: 11px; color: var(--texto-sutil); padding: 0 4px; }
-.checkboxes { display: flex; flex-wrap: wrap; gap: 4px 12px; }
-.checkboxes label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
-.filtro-semana { display: block; margin-top: 8px; }
 
-select, input[type="number"], input[type="text"]:not(#busca) {
-  font: inherit;
-  color: var(--texto);
-  background: var(--fundo-2);
-  border: 1px solid var(--borda);
-  border-radius: 6px;
-  padding: 3px 6px;
-}
-input[type="number"], #reverso-media { width: 64px; }
-
-/* Botões */
-.acoes { display: flex; gap: 6px; margin-bottom: 6px; }
-button {
-  font: inherit;
-  cursor: pointer;
-  border-radius: 6px;
-  border: 1px solid var(--borda);
-  background: var(--fundo-2);
-  color: var(--texto);
-  padding: 6px 10px;
-}
-.acoes button { background: var(--acento); color: var(--acento-texto); border-color: var(--acento); }
-button:hover { filter: brightness(1.1); }
-.secundario { margin: 6px 0; }
-
-/* Listas */
-.lista { list-style: none; margin: 8px 0; padding: 0; max-height: 260px; overflow-y: auto; }
-.lista li {
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--borda);
+.novidades-topo {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  margin-bottom: var(--gap-4);
 }
-.lista li:last-child { border-bottom: none; }
-.badge {
-  font-size: 10px;
-  padding: 1px 6px;
-  border-radius: 10px;
-  background: var(--fundo-2);
-  border: 1px solid var(--borda);
-  color: var(--texto-sutil);
-  white-space: nowrap;
+/* Símbolo maior que o do cabeçalho: aqui ele é o único elemento de marca. */
+.novidades-topo .marca-simbolo { width: 26px; height: 26px; border-radius: 8px; }
+
+.novidades-cabecalho { margin-bottom: var(--gap-3); }
+.novidades-versao h2 {
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
 }
-.item-titulo { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.item-nota { width: 58px; }
-.nota-simulada { outline: 2px solid var(--acento); }
+.novidades-cabecalho .sutil { margin-top: 2px; }
 
-.vazio { color: var(--texto-sutil); text-align: center; padding: 16px 8px; }
-
-/* Notas */
-.metricas { display: flex; gap: 8px; margin-bottom: 10px; }
-.metrica {
+/* Rola só a lista: título e botão ficam sempre visíveis, mesmo se a próxima
+   versão trouxer mais itens do que cabe na altura do popup. */
+.lista-novidades-versao {
   flex: 1;
-  background: var(--fundo-2);
-  border-radius: 8px;
-  padding: 8px;
-  text-align: center;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 calc(var(--gap-2) * -1);
+  padding: 0 var(--gap-2);
 }
-.metrica span { display: block; color: var(--texto-sutil); font-size: 11px; margin-bottom: 4px; }
-.metrica strong { font-size: 18px; }
+.lista-novidades-versao li {
+  display: grid;
+  grid-template-columns: 22px 1fr;
+  gap: 10px;
+  padding: 9px 0;
+}
+.lista-novidades-versao li + li { border-top: 1px solid var(--borda); }
 
-.categorias { display: flex; gap: 8px; }
-.categoria {
-  flex: 1;
-  border: 1px solid var(--borda);
-  border-radius: 8px;
-  padding: 6px;
-  text-align: center;
+/* Número em vez de bolinha: dá ritmo à lista e deixa claro que são poucos
+   itens, não um changelog interminável. */
+.marcador-novidade {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: var(--acento-suave);
+  color: var(--acento);
   font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
-.categoria strong { display: block; font-size: 15px; }
 
-.presenca label { display: inline-flex; align-items: center; gap: 6px; margin-right: 12px; }
-.metricas-linha { margin-top: 6px; }
-.metricas-linha .estourou { color: var(--perigo); font-weight: 600; }
-.metricas-linha .dentro { color: var(--ok); }
+.lista-novidades-versao strong {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 650;
+  margin-bottom: 1px;
+}
+.lista-novidades-versao p {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--texto-sutil);
+}
 
-.reverso label { display: block; margin: 6px 0; }
-.reverso select { max-width: 100%; }
-.resultado { font-weight: 600; margin: 8px 0 2px; }
-.resultado.impossivel { color: var(--perigo); }
-.resultado.garantido { color: var(--ok); }
+.novidades-versao button {
+  width: 100%;
+  margin-top: var(--gap-3);
+  padding: 10px 12px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* --------------------------------------------------------------------------
+   Rodapé
+   -------------------------------------------------------------------------- */
+
+.rodape {
+  border-top: 1px solid var(--borda);
+  padding: var(--gap-2) var(--gap-4) 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.rodape .sutil { font-size: 10px; }
+.credito { font-size: 10px; color: var(--texto-sutil); opacity: 0.75; }
+
+/* --------------------------------------------------------------------------
+   Barras de rolagem discretas (o scrollbar padrão do Chrome domina um popup
+   estreito e foi um dos pontos de "bagunça" apontados na v4.0).
+   -------------------------------------------------------------------------- */
+
+.conteudo::-webkit-scrollbar,
+.lista::-webkit-scrollbar { width: 8px; }
+.conteudo::-webkit-scrollbar-thumb,
+.lista::-webkit-scrollbar-thumb {
+  background: var(--borda-forte);
+  border-radius: 999px;
+  border: 2px solid var(--fundo);
+}
+.conteudo::-webkit-scrollbar-track,
+.lista::-webkit-scrollbar-track { background: transparent; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; }
+}

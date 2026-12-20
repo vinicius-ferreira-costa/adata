@@ -118,12 +118,66 @@ function aplicarAtividades(anteriores, atividades, { snapshot }) {
   return { atividades: resultado, descartados, mudancas };
 }
 
+/** Máximo de notas novas guardadas à espera de o aluno abrir o popup. */
+const MAX_NOVIDADES = 30;
+
+/**
+ * Atualiza a fila de "notas novas" ainda NÃO vistas depois de uma captura.
+ *
+ *   - nota lançada entra na frente; se a mesma avaliação já estava na fila,
+ *     o aviso antigo é substituído (um aviso por avaliação);
+ *   - aviso de card que não existe mais na turma sai: avisar a nota de uma
+ *     ponderada removida seria outro tipo de card fantasma.
+ *
+ * @param {object[]} fila avisos pendentes no storage.
+ * @param {object} captura
+ * @param {string} captura.turmaUuid
+ * @param {Object<string, object>} captura.atividades mapa já atualizado.
+ * @param {{uuid, anterior, atual}[]} captura.notasLancadas
+ * @param {number} captura.agora timestamp (injetado para testar sem relógio).
+ * @returns {object[]} nova fila, mais recentes primeiro.
+ */
+function atualizarNovidades(fila, { turmaUuid, atividades, notasLancadas, agora }) {
+  const novas = notasLancadas.map(({ uuid, anterior, atual }) => ({
+    uuid,
+    titulo: String(atividades[uuid].caption || atividades[uuid].title || "").trim(),
+    nota: atual,
+    notaAnterior: anterior,
+    turmaUuid,
+    quando: agora,
+  }));
+  const substituidas = new Set(novas.map((n) => n.uuid));
+
+  const mantidas = (fila || []).filter(
+    (n) => !substituidas.has(n.uuid) && (n.turmaUuid !== turmaUuid || n.uuid in atividades)
+  );
+  return [...novas, ...mantidas].slice(0, MAX_NOVIDADES);
+}
+
+/** Identidade de um AVISO: a mesma avaliação pode gerar outro no futuro. */
+function chaveDaNovidade(novidade) {
+  return `${novidade.uuid}|${novidade.quando}`;
+}
+
+/**
+ * Remove da fila os avisos que o popup acabou de mostrar. Recebe as chaves
+ * exatas em vez de esvaziar tudo: uma nota capturada entre o popup desenhar
+ * a tela e esta remoção rodar não pode sumir sem ter sido vista.
+ */
+function removerVistas(fila, chavesVistas) {
+  const vistas = new Set(chavesVistas || []);
+  return (fila || []).filter((n) => !vistas.has(chaveDaNovidade(n)));
+}
+
 const API_CAPTURA = {
   chaveDoItem,
   valeNota,
   notaDoItem,
   ehSnapshotCompleto,
   aplicarAtividades,
+  atualizarNovidades,
+  chaveDaNovidade,
+  removerVistas,
 };
 
 if (typeof module !== "undefined" && module.exports) {

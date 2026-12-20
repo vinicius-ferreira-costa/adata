@@ -10,6 +10,9 @@ const {
   notaDoItem,
   ehSnapshotCompleto,
   aplicarAtividades,
+  atualizarNovidades,
+  chaveDaNovidade,
+  removerVistas,
 } = require("../src/captura");
 
 const URL_USERDATA = "https://apiv2.inteli.edu.br/sections/3f2a9c10-aaaa-bbbb-cccc-1234567890ab/userdata";
@@ -149,5 +152,47 @@ describe("notaDoItem", () => {
     expect(notaDoItem({ gradeResult: "9.2" })).toBe(9.2);
     expect(notaDoItem({ gradeResult: "-1" })).toBeNull();
     expect(notaDoItem({})).toBeNull();
+  });
+});
+
+describe("novidades — fila de notas ainda não vistas", () => {
+  const aviso = (uuid, extra = {}) => ({ uuid, turmaUuid: "T1", nota: 8, quando: 1, ...extra });
+
+  test("nota lançada entra na frente com título e valores", () => {
+    const fila = atualizarNovidades([aviso("velha")], {
+      turmaUuid: "T1",
+      atividades: { velha: card("velha"), p: card("p") },
+      notasLancadas: [{ uuid: "p", anterior: null, atual: 9 }],
+      agora: 5,
+    });
+    expect(fila.map((n) => n.uuid)).toEqual(["p", "velha"]);
+    expect(fila[0]).toMatchObject({ titulo: "Card p", nota: 9, notaAnterior: null, quando: 5 });
+  });
+
+  test("a mesma avaliação não acumula avisos", () => {
+    const fila = atualizarNovidades([aviso("p")], {
+      turmaUuid: "T1",
+      atividades: { p: card("p") },
+      notasLancadas: [{ uuid: "p", anterior: 8, atual: 9 }],
+      agora: 5,
+    });
+    expect(fila).toHaveLength(1);
+    expect(fila[0].nota).toBe(9);
+  });
+
+  test("aviso de ponderada removida sai; de outra turma fica", () => {
+    const fila = atualizarNovidades([aviso("removida"), aviso("x", { turmaUuid: "T2" })], {
+      turmaUuid: "T1",
+      atividades: {},
+      notasLancadas: [],
+      agora: 5,
+    });
+    expect(fila.map((n) => n.uuid)).toEqual(["x"]);
+  });
+
+  test("removerVistas tira só o que foi mostrado", () => {
+    const vista = aviso("a");
+    const chegouDepois = aviso("a", { quando: 2 });
+    expect(removerVistas([chegouDepois, vista], [chaveDaNovidade(vista)])).toEqual([chegouDepois]);
   });
 });

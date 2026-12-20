@@ -1,6 +1,6 @@
 {
   "name": "adata",
-  "version": "4.0.0",
+  "version": "4.2.1",
   "private": true,
   "description": "Extensão Chrome (MV3) que captura, organiza e exporta dados acadêmicos da Adalove (Inteli). Testes dos módulos puros.",
   "scripts": {

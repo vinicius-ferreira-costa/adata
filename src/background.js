@@ -103,6 +103,61 @@ function extrairAtividades(payload) {
   return { atividades: [], caminho: "(nenhum)" };
 }
 
+/**
+ * Extrai o catálogo de turmas do payload de GET /sections.
+ *
+ * Contrato observado ao vivo:
+ *   { uuid, caption: "2026-2A-T29", projectCaption: "GRAD IN03 - 2026-2A",
+ *     date: "2026-08-03", status: "open" | "closed", orientation, profile }
+ *
+ * Duas coisas que só existem aqui e que o resto da extensão precisa:
+ *
+ *   1. NOME LEGÍVEL. Sem ele o popup caía em `uuid.slice(0, 8)` e o aluno via
+ *      "8d8e02b9" como nome do módulo.
+ *   2. `status: "open"` — a ÚNICA fonte confiável de qual módulo está em
+ *      curso. A URL da Adalove (`/academic-life`) não carrega o uuid da
+ *      turma, e a própria página busca o userdata de TODAS as turmas a cada
+ *      carregamento, então nem a ordem das capturas diz qual está na tela.
+ *
+ * @param {*} payload JSON cru.
+ * @returns {Object<string,{rotulo:string,status:string,data:string}>}
+ *          vazio quando o payload não é o /sections.
+ */
+function extrairSecoes(payload) {
+  const lista = Array.isArray(payload)
+    ? payload
+    : Array.isArray(payload && payload.data)
+      ? payload.data
+      : null;
+  if (!lista) return {};
+
+  const texto = (valor) => (typeof valor === "string" ? valor.trim() : "");
+  const secoes = {};
+
+  for (const secao of lista) {
+    if (!secao || typeof secao !== "object" || typeof secao.uuid !== "string") continue;
+    // Um item de /sections nunca é um card; se tiver studentActivityUuid,
+    // estamos no payload errado e é melhor não gravar nada.
+    if ("studentActivityUuid" in secao) return {};
+
+    // projectCaption ("GRAD IN03 - 2026-2A") diz o MÓDULO; caption
+    // ("2026-2A-T29") diz a turma. O módulo é o que o aluno reconhece.
+    const rotulo =
+      texto(secao.projectCaption) ||
+      texto(secao.display_caption) ||
+      texto(secao.caption) ||
+      texto(secao.name);
+    if (!rotulo) continue;
+
+    secoes[secao.uuid] = {
+      rotulo,
+      status: texto(secao.status),
+      data: texto(secao.date),
+    };
+  }
+  return secoes;
+}
+
 // ---------------------------------------------------------------------------
 // Classificação autoestudos × notas
 // ---------------------------------------------------------------------------
@@ -138,12 +193,18 @@ function turmaDoPayload(url, atividades) {
   return "desconhecida";
 }
 
-/** Badge no ícone: nº de cards da turma ativa — feedback de captura sem abrir o popup. */
+/**
+ * Badge no ícone: nº de NOTAS NOVAS ainda não vistas.
+ *
+ * Antes mostrava a contagem de cards capturados — um número grande e
+ * permanente que não pedia nenhuma ação. Notas novas é o único evento que
+ * justifica chamar o aluno de volta à extensão.
+ */
 function atualizarBadge(qtd) {
   // setBadgeText falha silenciosamente se a API não existir (testes/futuro).
   if (chrome.action && chrome.action.setBadgeText) {
-    chrome.action.setBadgeText({ text: qtd > 0 ? String(Math.min(qtd, 999)) : "" });
-    chrome.action.setBadgeBackgroundColor({ color: "#6d28d9" });
+    chrome.action.setBadgeText({ text: qtd > 0 ? String(Math.min(qtd, 99)) : "" });
+    chrome.action.setBadgeBackgroundColor({ color: "#7c5cff" });
   }
 }
 
@@ -163,6 +224,17 @@ function processarPayload(url, payload, origem) {
           : null;
 
       if (atividades.length === 0) {
+        // Pode ser o /sections: dali vem o NOME de cada turma, que o popup usa
+        // no lugar do uuid. Guardamos e seguimos.
+        const novasSecoes = extrairSecoes(payload);
+        if (Object.keys(novasSecoes).length > 0) {
+          // Substitui em vez de mesclar: `status` muda quando um módulo fecha,
+          // e um "open" antigo grudado no storage faria o popup abrir sempre
+          // no módulo errado.
+          await chrome.storage.local.set({ secoes: novasSecoes });
+          console.log(`[Adata] catálogo de ${Object.keys(novasSecoes).length} turma(s) atualizado.`);
+          return;
+        }
         console.debug(`[Adata] Payload sem atividades (${url})`);
         return;
       }
@@ -170,6 +242,8 @@ function processarPayload(url, payload, origem) {
       const armazenado = await chrome.storage.local.get({
         capturas: {},
         urlsCapturadas: [],
+        secoes: {},
+        novidades: [],
       });
 
       // Uma entrada por TURMA: atividades, status oficial e rótulo juntos.
@@ -213,8 +287,18 @@ function processarPayload(url, payload, origem) {
         turma.statusAluno = statusAluno;
         if (statusAluno.sectionCaption) turma.rotulo = String(statusAluno.sectionCaption).trim();
       }
+      // Cascata do rótulo: nome do /sections → status oficial → uuid. O
+      // /sections vem primeiro por ser o nome do MÓDULO ("GRAD IN03 -
+      // 2026-2A"), que é como o aluno se refere a ele.
+      const catalogo = armazenado.secoes[turmaUuid];
+      if (catalogo && catalogo.rotulo) turma.rotulo = catalogo.rotulo;
       if (!turma.rotulo) turma.rotulo = turmaUuid.slice(0, 8);
       turma.ultimaCaptura = Date.now();
+      // ultimaVisita ≠ ultimaCaptura: só a captura PASSIVA significa que o
+      // aluno estava olhando esta turma. A varredura ativa passa por todas as
+      // turmas a cada recarga e deixaria a última varrida como "mais recente"
+      // — era isso que fazia o popup abrir num módulo que não estava aberto.
+      if (origem !== "ativa") turma.ultimaVisita = Date.now();
       armazenado.capturas[turmaUuid] = turma;
 
       console.log(
@@ -224,10 +308,20 @@ function processarPayload(url, payload, origem) {
       const urls = new Set(armazenado.urlsCapturadas);
       urls.add(url);
 
+      // Fila de avisos ainda não vistos. Só cresce com nota nova e só encolhe
+      // quando o popup confirma que mostrou (ADATA_NOVIDADES_VISTAS).
+      const novidades = Captura.atualizarNovidades(armazenado.novidades, {
+        turmaUuid,
+        atividades: novas,
+        notasLancadas: mudancas.notasLancadas,
+        agora: Date.now(),
+      });
+
       const gravacao = {
         capturas: armazenado.capturas,
         urlsCapturadas: [...urls],
         ultimaCaptura: Date.now(),
+        novidades,
       };
       // turmaAtiva segue a NAVEGAÇÃO do aluno: só a captura passiva (a
       // própria Adalove pediu esses dados — a turma está aberta na tela)
@@ -238,9 +332,13 @@ function processarPayload(url, payload, origem) {
       await chrome.storage.local.set(gravacao);
       // Chaves do formato antigo (pool único) — removidas para não confundir
       // diagnóstico; o formato por turma é a única fonte a partir daqui.
-      await chrome.storage.local.remove(["autoestudos", "notas", "statusAluno"]);
+      // Chaves mortas de formatos anteriores (pool único e o antigo mapa
+      // só-de-nomes, substituído pelo catálogo `secoes`).
+      await chrome.storage.local.remove([
+        "autoestudos", "notas", "statusAluno", "rotulosTurmas",
+      ]);
 
-      atualizarBadge(Object.keys(turma.atividades).length);
+      atualizarBadge(novidades.length);
     })
     .catch((erro) => console.error("[Adata] Erro ao processar payload:", erro));
 
@@ -310,6 +408,24 @@ chrome.runtime.onMessage.addListener((mensagem, _remetente, sendResponse) => {
           ultimaCaptura: dados.ultimaCaptura,
         })
       );
+    return true;
+  }
+
+  // O popup informa quais avisos acabou de mostrar: eles saem do storage e o
+  // badge passa a contar só o que sobrou. Antes só o badge zerava; como a
+  // lista continuava guardada, o cartão voltava a cada abertura e o próximo
+  // payload recolocava o número antigo no ícone.
+  // Entra na fila de escrita para não ser desfeito por uma captura simultânea.
+  if (mensagem.type === "ADATA_NOVIDADES_VISTAS") {
+    filaDeEscrita = filaDeEscrita
+      .then(async () => {
+        const { novidades } = await chrome.storage.local.get({ novidades: [] });
+        const restantes = Captura.removerVistas(novidades, mensagem.chaves);
+        await chrome.storage.local.set({ novidades: restantes });
+        atualizarBadge(restantes.length);
+      })
+      .catch((erro) => console.error("[Adata] Erro ao marcar notas vistas:", erro));
+    filaDeEscrita.then(() => sendResponse({ ok: true }));
     return true;
   }
 

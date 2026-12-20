@@ -17,7 +17,7 @@
 
 // As três categorias de avaliação da Adalove. Usadas para o desempenho por
 // categoria; valores fora disso caem em "Outros" em vez de sumir.
-const CATEGORIAS = ["Ponderada", "Aula", "Artefato"];
+const CATEGORIAS = ["Ponderada", "Prova", "Artefato"];
 
 /**
  * Faixas de participação e seu efeito sobre a média, conforme a régua da
@@ -63,8 +63,15 @@ function semanaDe(texto) {
  *   21 = artefato de projeto ("Art. N [WAD] ...")
  *    1 = encontro/evento (workshop, apresentação, sprint planning)
  *    2 = instrução/aula expositiva
+ *
+ * Só chegam aqui itens com gradeWeight > 0 (normalizarAvaliacoes filtra o
+ * resto), e um ENCONTRO que vale nota é a prova do módulo — nunca uma aula.
+ * Conferido em três módulos: o único card type 1 ou 2 com peso se chama
+ * literalmente "Prova" (peso 20, semana 9; peso 100 no nivelamento). Mapear
+ * esses types para "Aula" fazia o cartão de composição anunciar
+ * "Encontros — 20% da nota", que é a nota da prova.
  */
-const CATEGORIA_POR_TYPE = { 11: "Ponderada", 21: "Artefato", 1: "Aula", 2: "Aula" };
+const CATEGORIA_POR_TYPE = { 11: "Ponderada", 21: "Artefato", 1: "Prova", 2: "Prova" };
 
 /**
  * Mapeia a categoria: primeiro pelo código `type` da API real; se não
@@ -356,61 +363,247 @@ function juntarComInstrucoes(avaliacoes, atividades, chaveJuncao) {
 // Frequência
 // ---------------------------------------------------------------------------
 
+/** Check-ins por dia de aula na régua da Adalove (manhã / tarde / noite). */
+const CHECKINS_POR_ENCONTRO = 3;
+
 /**
- * Calcula a frequência direto dos cards capturados da API.
+ * Códigos de `type` que são ENCONTRO (aula, workshop, evento) — os únicos que
+ * contam check-in.
  *
- * Contrato observado ao vivo: cada card de encontro traz attendance1,
- * attendance2 e attendance3 (três check-ins por dia de aula), onde
- * 10 = presente, 0 = falta e -1 = check-in que não se aplica ao card.
+ * Isto NÃO pode ser deduzido da presença dos campos attendance1..3: no payload
+ * real os 238 cards do módulo trazem os três campos, autoestudos inclusive
+ * (com -1 nos três). Contar "card com attendance" como encontro dava 238
+ * encontros / 714 check-ins, e um limite de faltas cinco vezes maior que o
+ * real. Conferido ao vivo: 13 cards type 1 + 34 type 2 = 47 encontros × 3 =
+ * 141 check-ins, exatamente o total que a Adalove usa.
+ */
+const TYPES_ENCONTRO = [1, 2];
+
+/**
+ * Frequência do módulo: quantas faltas o aluno já tem e quantos check-ins
+ * ainda pode perder antes de estourar o limite de 20%.
  *
- * Limite de faltas: 20% do total de check-ins do módulo. Calibrado contra a
- * própria Adalove — módulo com 135 check-ins exibe limite de 27 faltas
- * (27/135 = 20%) e "cada check-in vale 0,74%" (1/135). Parametrizado para o
- * dia em que a regra institucional mudar.
+ * A conta inteira sai dos cards, sem depender do studentStatus:
+ *
+ *   encontros      = cards com type 1 ou 2 (ver TYPES_ENCONTRO)
+ *   totalCheckins  = encontros × 3, INCLUSIVE as aulas que ainda não
+ *                    aconteceram (slots -1) — o limite da Adalove é sobre o
+ *                    módulo inteiro, não sobre o que já passou
+ *   faltas         = slots com valor 0 (10 = presente, -1 = ainda não ocorreu)
+ *                    de aulas cuja data já passou
+ *   limite         = floor(totalCheckins × 0,20)
+ *
+ * Conferido contra o módulo real: 47 encontros → 141 check-ins, limite 28,
+ * 3 faltas, 25 de margem, 8,3 dias, cada check-in valendo 0,71% da presença.
+ *
+ * `diasRestantes` sai com casa decimal de propósito: arredondar 8,3 para 8
+ * esconde um terço de dia de margem, e a pergunta "quantos dias ainda posso
+ * perder" é o principal uso do número.
  *
  * @param {object[]} atividadesCruas cards brutos capturados (com attendance*).
- * @param {number} [limitePercentual=0.20] fração de faltas tolerada.
+ * @param {{limitePercentual?: number, agora?: number}|number} [opcoes] número solto é aceito
+ *        como limitePercentual (compatibilidade).
  * @returns {{
- *   totalCheckins: number,   // check-ins existentes no módulo
- *   presentes: number,
+ *   encontros: number,
+ *   totalCheckins: number,
+ *   checkinsRealizados: number,
+ *   presencas: number,
  *   faltas: number,
  *   limite: number,          // máximo de faltas antes de reprovar
- *   restantes: number,       // quantas ainda pode perder
- *   diasRestantes: number,   // idem, em dias (3 check-ins = 1 dia)
+ *   restantes: number,       // quantos check-ins ainda pode perder
+ *   diasRestantes: number,   // idem, em dias de aula (com decimal)
  *   valorCheckin: number,    // % da presença que 1 check-in representa
  *   percentualFaltas: number,
+ *   percentualPresenca: number,
+ *   margemUsada: number,     // 0–1, fração da margem de 20% já gasta
  *   estourou: boolean
- * }|null} null quando não há nenhum check-in nos dados (sem captura ainda).
+ * }|null} null quando não há nenhum card de encontro nos dados.
  */
-function calcularFrequencia(atividadesCruas, limitePercentual = 0.2) {
-  let totalCheckins = 0;
-  let presentes = 0;
+function calcularFrequencia(atividadesCruas, opcoes = {}) {
+  const config = typeof opcoes === "number" ? { limitePercentual: opcoes } : opcoes || {};
+  const limitePercentual = config.limitePercentual ?? 0.2;
+  const agora = config.agora ?? Date.now();
+
+  let encontros = 0;
+  let checkinsRealizados = 0;
   let faltas = 0;
 
   for (const card of atividadesCruas || []) {
     if (!card || typeof card !== "object") continue;
+    if (!TYPES_ENCONTRO.includes(Number(card.type))) continue;
+
+    encontros++;
+    // Aula futura entra no total do módulo, mas nunca como falta: um 0 antes
+    // da hora é valor padrão da API, não ausência. Sem data, vale o slot.
+    if (card.date && Date.parse(card.date) > agora) continue;
     for (const slot of [card.attendance1, card.attendance2, card.attendance3]) {
-      if (slot === -1 || slot === undefined || slot === null) continue; // não se aplica
-      totalCheckins++;
+      if (typeof slot !== "number" || slot === -1) continue; // aula ainda não ocorrida
+      checkinsRealizados++;
       if (slot === 0) faltas++;
-      else presentes++;
     }
   }
 
-  if (totalCheckins === 0) return null;
+  if (encontros === 0) return null;
 
+  // Nunca menor que o já realizado: se um módulo tiver mais de três check-ins
+  // por encontro, o total acompanha em vez de mentir para baixo.
+  const totalCheckins = Math.max(encontros * CHECKINS_POR_ENCONTRO, checkinsRealizados);
   const limite = Math.floor(totalCheckins * limitePercentual);
+  const restantes = Math.max(0, limite - faltas);
+  const percentualFaltas = (faltas / totalCheckins) * 100;
+
   return {
+    encontros,
     totalCheckins,
-    presentes,
+    checkinsRealizados,
+    presencas: checkinsRealizados - faltas,
     faltas,
     limite,
-    restantes: Math.max(0, limite - faltas),
-    diasRestantes: Math.floor(Math.max(0, limite - faltas) / 3),
+    restantes,
+    diasRestantes: restantes / CHECKINS_POR_ENCONTRO,
     valorCheckin: 100 / totalCheckins,
-    percentualFaltas: (faltas / totalCheckins) * 100,
+    percentualFaltas,
+    percentualPresenca: 100 - percentualFaltas,
+    margemUsada: limite > 0 ? Math.min(1, faltas / limite) : faltas > 0 ? 1 : 0,
     estourou: faltas > limite,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Faixa da nota, composição e eixos
+// ---------------------------------------------------------------------------
+
+/**
+ * Faixa em que a nota final ainda pode cair, no formato da ficha do aluno:
+ * "entre 3,57 e 9,37 · 42% definida · 5,80 pontos em jogo".
+ *
+ *   pessimista = zero em tudo que ainda falta avaliar;
+ *   otimista   = dez em tudo que ainda falta avaliar;
+ *   atual      = média ponderada só do que já foi lançado.
+ *
+ * É a leitura honesta do risco: a "média acumulada" sozinha (= pessimista)
+ * assustava o aluno no meio do módulo, porque só faz sentido ao lado do teto.
+ *
+ * @param {object[]} avaliacoes normalizadas.
+ * @returns {{pessimista:number, otimista:number, atual:number|null,
+ *            percentualDefinido:number, pontosEmJogo:number,
+ *            pesoTotal:number, pesoLancado:number, pesoRestante:number}|null}
+ */
+function faixaDaNota(avaliacoes) {
+  let somaLancada = 0;
+  let pesoLancado = 0;
+  let pesoTotal = 0;
+
+  for (const a of avaliacoes || []) {
+    pesoTotal += a.peso;
+    if (a.nota === null || a.nota === undefined) continue;
+    somaLancada += a.nota * a.peso;
+    pesoLancado += a.peso;
+  }
+  if (pesoTotal === 0) return null;
+
+  const pesoRestante = pesoTotal - pesoLancado;
+  return {
+    pessimista: somaLancada / pesoTotal,
+    otimista: (somaLancada + 10 * pesoRestante) / pesoTotal,
+    atual: pesoLancado > 0 ? somaLancada / pesoLancado : null,
+    percentualDefinido: (pesoLancado / pesoTotal) * 100,
+    pontosEmJogo: (pesoRestante / pesoTotal) * 10,
+    pesoTotal,
+    pesoLancado,
+    pesoRestante,
+  };
+}
+
+/**
+ * Média que o aluno precisa tirar em TUDO que ainda falta para fechar o
+ * módulo com a meta. Versão global do antigo simulador reverso por atividade
+ * — a pergunta real no fim do módulo é "quanto preciso daqui pra frente",
+ * não "quanto preciso naquela ponderada específica".
+ *
+ * @param {object[]} avaliacoes normalizadas.
+ * @param {number} meta média final desejada.
+ * @returns {{necessaria:number, possivel:boolean, garantida:boolean}|null}
+ *          null quando não falta nada a avaliar (a nota já está fechada).
+ */
+function mediaNecessariaNoRestante(avaliacoes, meta) {
+  const faixa = faixaDaNota(avaliacoes);
+  if (!faixa || faixa.pesoRestante <= 0) return null;
+
+  const necessaria = ((meta - faixa.pessimista) * faixa.pesoTotal) / faixa.pesoRestante;
+  return {
+    necessaria,
+    possivel: necessaria <= 10,
+    garantida: necessaria <= 0,
+  };
+}
+
+/**
+ * Composição da nota: quanto cada categoria PESA no módulo e como o aluno vai
+ * em cada uma. A ficha do aluno mostra isso como "Prova 20% · Projeto 45% ·
+ * Autoestudos 35%" — e esses percentuais saem direto da soma dos gradeWeight
+ * de cada categoria sobre o peso total, sem precisar de tabela fixa.
+ *
+ * @param {object[]} avaliacoes normalizadas.
+ * @returns {{categoria:string, peso:number, percentual:number,
+ *            media:number|null, lancadas:number, total:number}[]}
+ *          ordenado por peso decrescente.
+ */
+function composicaoDaNota(avaliacoes) {
+  const grupos = new Map();
+  let pesoTotal = 0;
+
+  for (const a of avaliacoes || []) {
+    pesoTotal += a.peso;
+    if (!grupos.has(a.categoria)) {
+      grupos.set(a.categoria, { peso: 0, lancadas: 0, itens: [] });
+    }
+    const grupo = grupos.get(a.categoria);
+    grupo.peso += a.peso;
+    grupo.itens.push(a);
+    if (a.nota !== null && a.nota !== undefined) grupo.lancadas++;
+  }
+
+  return [...grupos.entries()]
+    .map(([categoria, grupo]) => ({
+      categoria,
+      peso: grupo.peso,
+      percentual: pesoTotal > 0 ? (grupo.peso / pesoTotal) * 100 : 0,
+      media: mediaAteOMomento(grupo.itens),
+      lancadas: grupo.lancadas,
+      total: grupo.itens.length,
+    }))
+    .sort((a, b) => b.peso - a.peso);
+}
+
+/**
+ * Desempenho por eixo (Computação, Matemática, Negócios, UX, Liderança).
+ * Exige avaliações já enriquecidas por juntarComInstrucoes — o eixo mora no
+ * card de instrução, não no registro de nota.
+ *
+ * Só entram avaliações COM nota: um eixo sem nenhuma nota lançada não diz
+ * nada sobre desempenho e viraria uma barra vazia enganosa.
+ *
+ * @param {object[]} avaliacoes enriquecidas (com `eixo`).
+ * @returns {{eixo:string, media:number, quantidade:number}[]} melhor primeiro.
+ */
+function desempenhoPorEixo(avaliacoes) {
+  const grupos = new Map();
+  for (const a of avaliacoes || []) {
+    if (a.nota === null || a.nota === undefined) continue;
+    const eixo = a.eixo || "Sem eixo";
+    if (!grupos.has(eixo)) grupos.set(eixo, []);
+    grupos.get(eixo).push(a);
+  }
+
+  return [...grupos.entries()]
+    .map(([eixo, lista]) => ({ eixo, media: mediaAteOMomento(lista), quantidade: lista.length }))
+    .sort((a, b) => b.media - a.media);
+}
+
+/** Avaliações que ainda não têm nota lançada, na ordem do módulo. */
+function pendentes(avaliacoes) {
+  return (avaliacoes || []).filter((a) => a.nota === null || a.nota === undefined);
 }
 
 // UMD manual — mesmo racional de normalize.js.
@@ -426,9 +619,15 @@ const API_NOTAS = {
   simular,
   notaNecessaria,
   calcularFrequencia,
+  TYPES_ENCONTRO,
   evolucaoPorSemana,
   mediasDaSemana,
   juntarComInstrucoes,
+  faixaDaNota,
+  mediaNecessariaNoRestante,
+  composicaoDaNota,
+  desempenhoPorEixo,
+  pendentes,
 };
 
 if (typeof module !== "undefined" && module.exports) {

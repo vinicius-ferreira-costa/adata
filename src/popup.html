@@ -6,149 +6,239 @@
   <link rel="stylesheet" href="popup.css" />
 </head>
 <body>
-  <header>
-    <h1>Adata</h1>
-    <!-- Seletor de turma: as capturas são separadas por módulo (senão as
-         médias e a frequência de módulos diferentes se misturam). -->
-    <select id="seletor-turma" title="Turma / módulo"></select>
+  <!-- Cabeçalho: identidade + turma ATIVA. Sem seletor de turma: a turma é a
+       que o aluno tem aberta na Adalove (detectada pela URL da aba) ou a
+       última que a própria Adalove pediu à API. -->
+  <header class="cabecalho">
+    <div class="marca">
+      <!-- O próprio ícone da extensão como marca: um asset só, sem versão
+           divergente entre a loja e a interface. -->
+      <img class="marca-simbolo" src="../icons/icon128.png" alt="" aria-hidden="true" />
+      <div class="marca-texto">
+        <h1>Adata</h1>
+        <p id="turma-nome" class="turma-nome">sem captura</p>
+        <!-- Rede de segurança: só aparece com mais de um módulo capturado,
+             para o caso de a detecção automática errar. -->
+        <select id="seletor-turma" class="seletor-turma oculto" aria-label="Módulo"></select>
+      </div>
+    </div>
+    <p id="ultima-captura" class="carimbo"></p>
   </header>
-  <p id="ultima-captura" class="sutil"></p>
 
-  <!-- Navegação por abas. Botões (não links) por acessibilidade no popup. -->
   <nav class="abas" role="tablist">
-    <button id="aba-autoestudos" class="aba ativa" role="tab" aria-selected="true">Autoestudos</button>
+    <button id="aba-resumo" class="aba ativa" role="tab" aria-selected="true">Resumo</button>
     <button id="aba-notas" class="aba" role="tab" aria-selected="false">Notas</button>
+    <button id="aba-exportar" class="aba" role="tab" aria-selected="false">Exportar</button>
   </nav>
 
-  <!-- ============================ AUTOESTUDOS ============================ -->
-  <section id="painel-autoestudos" class="painel" role="tabpanel">
+  <main class="conteudo">
 
-    <!-- Frequência calculada dos check-ins capturados (attendance1..3 dos
-         cards de encontro). Fica na primeira aba porque é a informação que
-         o aluno mais confere no dia a dia. -->
-    <div id="cartao-frequencia" class="cartao-frequencia oculto">
-      <div class="freq-topo">
-        <span class="freq-titulo">Frequência</span>
-        <span id="freq-percentual" class="freq-percentual"></span>
+    <!-- ============================== RESUMO ============================== -->
+    <section id="painel-resumo" class="painel" role="tabpanel">
+
+      <!-- Notas lançadas desde a última visita. Some quando não há nenhuma. -->
+      <article id="cartao-novidades" class="cartao cartao-novidades oculto">
+        <p class="rotulo-cartao">Notas novas</p>
+        <ul id="lista-novidades" class="lista-novidades"></ul>
+      </article>
+
+      <!-- Faixa da nota final: o que já está garantido, o que ainda está em
+           jogo e a nota atual. Mesma leitura da ficha oficial do aluno. -->
+      <article id="cartao-nota" class="cartao destaque">
+        <p class="rotulo-cartao">Sua nota no módulo</p>
+        <p id="nota-faixa" class="valor-hero">—</p>
+        <div class="barra-faixa" role="img" aria-labelledby="nota-faixa">
+          <div id="faixa-garantida" class="faixa-garantida"></div>
+          <div id="faixa-em-jogo" class="faixa-em-jogo"></div>
+        </div>
+        <div class="escala"><span>0</span><span>5</span><span>10</span></div>
+        <p id="nota-detalhe" class="sutil"></p>
+        <div class="rodape-cartao">
+          <span>Nota atual <strong id="nota-atual">—</strong></span>
+          <span id="nota-status"></span>
+        </div>
+      </article>
+
+      <!-- Frequência: o número que importa é quantos check-ins ainda dá para
+           perder, não a porcentagem de presença. -->
+      <article id="cartao-frequencia" class="cartao oculto">
+        <p class="rotulo-cartao">Presença</p>
+        <!-- A frase responde de cara a pergunta do aluno; os números soltos
+             ficam na tabelinha abaixo. -->
+        <p id="freq-frase" class="frase-destaque"></p>
+        <div class="barra"><div id="freq-barra" class="barra-preenchida"></div></div>
+        <p id="freq-equivale" class="sutil"></p>
+        <p id="freq-peso" class="sutil"></p>
+        <ul class="linhas-dados">
+          <li><span>faltas atuais</span><strong id="freq-faltas">—</strong></li>
+          <li><span>limite de faltas</span><strong id="freq-limite">—</strong></li>
+        </ul>
+        <p id="freq-aviso" class="aviso oculto"></p>
+      </article>
+
+      <!-- Composição: quanto cada categoria pesa no módulo (percentuais
+           derivados da soma dos gradeWeight, sem tabela fixa). -->
+      <article id="cartao-composicao" class="cartao oculto">
+        <p class="rotulo-cartao">Composição da nota</p>
+        <ul id="lista-composicao" class="lista-composicao"></ul>
+      </article>
+
+      <!-- Pendências: as avaliações que ainda não têm nota. -->
+      <article id="cartao-pendencias" class="cartao oculto">
+        <p class="rotulo-cartao">Ainda sem nota <span id="contador-pendencias" class="pilula"></span></p>
+        <ul id="lista-pendencias" class="lista-simples"></ul>
+      </article>
+
+      <p id="vazio-resumo" class="vazio">
+        Nenhuma captura ainda.<br />
+        Abra a Adalove com a extensão instalada — os dados aparecem sozinhos.
+      </p>
+    </section>
+
+    <!-- =============================== NOTAS =============================== -->
+    <section id="painel-notas" class="painel oculto" role="tabpanel">
+
+      <div class="grade-metricas">
+        <div class="metrica" title="Média ponderada só das avaliações que já têm nota.">
+          <span class="rotulo-metrica">Nota atual</span>
+          <strong id="media-momento">—</strong>
+          <span id="antes-momento" class="metrica-antes oculto"></span>
+        </div>
+        <div class="metrica" title="Sua nota se tudo que ainda falta avaliar ficasse zerado. É a que sobe conforme você simula as notas que faltam.">
+          <span class="rotulo-metrica">Acumulada</span>
+          <strong id="media-acumulada">—</strong>
+          <span id="antes-acumulada" class="metrica-antes oculto"></span>
+        </div>
+        <div class="metrica">
+          <span class="rotulo-metrica">
+            Particip.
+            <select id="faixa-participacao" aria-label="Faixa de participação">
+              <option value="A">A +5%</option>
+              <option value="B" selected>B 0%</option>
+              <option value="C">C −5%</option>
+              <option value="D">D −10%</option>
+              <option value="E">E −15%</option>
+            </select>
+          </span>
+          <strong id="media-participacao">—</strong>
+          <span id="antes-participacao" class="metrica-antes oculto"></span>
+        </div>
       </div>
-      <div class="freq-barra"><div id="freq-barra-preenchida"></div></div>
-      <p id="freq-resumo" class="freq-resumo"></p>
-      <!-- Aviso escalonado: some enquanto a margem de faltas está folgada. -->
-      <p id="freq-aviso" class="freq-aviso oculto"></p>
-      <div class="freq-detalhes">
-        <span>Faltas: <strong id="freq-faltas">0</strong></span>
-        <span>Limite: <strong id="freq-limite">0</strong></span>
-        <span>Margem: <strong id="freq-restantes">0</strong> check-ins</span>
-      </div>
-    </div>
 
-    <div class="contadores">
-      <div class="contador">
-        <strong id="contador-atividades">0</strong>
-        <span>cards capturados</span>
-      </div>
-      <div class="contador">
-        <strong id="contador-filtrados">0</strong>
-        <span>no filtro atual</span>
-      </div>
-    </div>
-
-    <input type="search" id="busca" placeholder="Buscar por título ou descrição…" />
-
-    <fieldset class="filtros">
-      <legend>Eixos</legend>
-      <div id="filtro-eixos" class="checkboxes"></div>
-    </fieldset>
-
-    <fieldset class="filtros">
-      <legend>Tipos de card</legend>
-      <div id="filtro-tipos" class="checkboxes"></div>
-      <label class="filtro-semana">
-        Semana:
-        <select id="filtro-semana">
-          <option value="">Todas</option>
-        </select>
-      </label>
-    </fieldset>
-
-    <div class="acoes">
-      <button id="botao-csv">CSV</button>
-      <button id="botao-markdown">Markdown</button>
-      <button id="botao-json">JSON</button>
-      <button id="botao-copiar">Copiar</button>
-    </div>
-    <p id="aviso-copiado" class="sutil oculto">Copiado!</p>
-
-    <ul id="lista-atividades" class="lista"></ul>
-    <p id="vazio-autoestudos" class="vazio">
-      Nenhum card capturado ainda. Abra a Vida Acadêmica na Adalove com esta
-      extensão instalada e os dados aparecerão aqui.
-    </p>
-  </section>
-
-  <!-- =============================== NOTAS =============================== -->
-  <section id="painel-notas" class="painel oculto" role="tabpanel">
-    <div id="status-oficial" class="status-oficial"></div>
-
-    <div class="metricas">
-      <div class="metrica"><span>Média até o momento</span><strong id="media-momento">—</strong></div>
-      <div class="metrica"><span>Média acumulada</span><strong id="media-acumulada">—</strong></div>
-      <div class="metrica">
-        <span>Com participação
-          <select id="faixa-participacao">
-            <option value="A">A (+5%)</option>
-            <option value="B" selected>B (0%)</option>
-            <option value="C">C (−5%)</option>
-            <option value="D">D (−10%)</option>
-            <option value="E">E (−15%)</option>
+      <!-- Meta: versão global do antigo "quanto preciso tirar" — a pergunta
+           útil é sobre TUDO que falta, não sobre uma avaliação isolada. -->
+      <article id="cartao-meta" class="cartao oculto">
+        <p class="rotulo-cartao">
+          Para fechar com
+          <select id="meta-nota" aria-label="Média desejada">
+            <option value="5">5,0</option>
+            <option value="6" selected>6,0</option>
+            <option value="7">7,0</option>
+            <option value="8">8,0</option>
+            <option value="9">9,0</option>
+            <option value="10">10,0</option>
           </select>
-        </span>
-        <strong id="media-participacao">—</strong>
+        </p>
+        <p id="meta-resultado" class="resultado"></p>
+      </article>
+
+      <article id="bloco-grafico" class="cartao oculto">
+        <p class="rotulo-cartao">Evolução da média</p>
+        <!-- SVG desenhado pelo popup.js (vanilla, sem lib de gráfico). -->
+        <div id="grafico-evolucao"></div>
+      </article>
+
+      <article id="cartao-eixos" class="cartao oculto">
+        <p class="rotulo-cartao">Desempenho por eixo</p>
+        <ul id="lista-eixos" class="lista-eixos"></ul>
+      </article>
+
+      <div class="titulo-secao">
+        <h2>Avaliações</h2>
+        <span class="sutil">edite uma nota para simular</span>
       </div>
+      <ul id="lista-avaliacoes" class="lista"></ul>
+      <p id="vazio-notas" class="vazio">Nenhuma nota capturada ainda.</p>
+
+      <div class="acoes">
+        <button id="botao-limpar-simulacao" class="secundario oculto">Limpar simulação</button>
+        <button id="botao-xlsx" class="primario">Baixar planilha (.xlsx)</button>
+      </div>
+    </section>
+
+    <!-- ============================= EXPORTAR ============================= -->
+    <section id="painel-exportar" class="painel oculto" role="tabpanel">
+
+      <!-- Exportação em um clique: os botões vêm ANTES dos filtros porque o
+           caso comum é exportar tudo. Os filtros ficam para quem quer recortar. -->
+      <div class="acoes acoes-grade">
+        <button id="botao-csv" class="primario">CSV</button>
+        <button id="botao-markdown" class="primario">Markdown</button>
+        <button id="botao-json" class="primario">JSON</button>
+        <button id="botao-copiar" class="secundario">Copiar</button>
+      </div>
+      <p id="resumo-selecao" class="sutil"></p>
+      <p id="aviso-copiado" class="aviso ok oculto">Copiado para a área de transferência.</p>
+
+      <details class="bloco-filtros">
+        <summary>Filtrar antes de exportar</summary>
+
+        <input type="search" id="busca" placeholder="Buscar por título ou descrição…" />
+
+        <fieldset class="filtros">
+          <legend>Eixos</legend>
+          <div id="filtro-eixos" class="checkboxes"></div>
+        </fieldset>
+
+        <fieldset class="filtros">
+          <legend>Tipos de card</legend>
+          <div id="filtro-tipos" class="checkboxes"></div>
+        </fieldset>
+
+        <label class="campo-linha">
+          Semana
+          <select id="filtro-semana"><option value="">Todas</option></select>
+        </label>
+      </details>
+
+      <details id="bloco-previa" class="bloco-filtros">
+        <summary>Ver os cards selecionados</summary>
+        <ul id="lista-atividades" class="lista"></ul>
+      </details>
+
+      <p id="vazio-exportar" class="vazio">Nenhum card capturado ainda.</p>
+    </section>
+  </main>
+
+  <!-- Novidades da versão: cobre o miolo na primeira abertura depois de uma
+       atualização e some para sempre com um clique. -->
+  <div id="painel-novidades-versao" class="novidades-versao oculto"
+       role="dialog" aria-modal="true" aria-labelledby="novidades-versao-titulo">
+    <header class="novidades-topo">
+      <img class="marca-simbolo" src="../icons/icon128.png" alt="" aria-hidden="true" />
+      <span id="novidades-versao-numero" class="pilula"></span>
+    </header>
+
+    <div class="novidades-cabecalho">
+      <h2 id="novidades-versao-titulo"></h2>
+      <p id="novidades-versao-subtitulo" class="sutil"></p>
     </div>
 
-    <div id="categorias" class="categorias"></div>
+    <ul id="novidades-versao-itens" class="lista-novidades-versao"></ul>
 
-    <div id="bloco-grafico" class="bloco-grafico oculto">
-      <h2>Evolução da média</h2>
-      <!-- SVG desenhado pelo popup.js (vanilla, sem lib de gráfico). -->
-      <div id="grafico-evolucao"></div>
-    </div>
+    <button id="botao-fechar-novidades" class="primario">Entendi</button>
+  </div>
 
-    <h2>Avaliações <span class="sutil">(edite uma nota para simular)</span></h2>
-    <div class="acoes">
-      <button id="botao-xlsx">Baixar planilha (.xlsx)</button>
-    </div>
-    <ul id="lista-avaliacoes" class="lista"></ul>
-    <p id="vazio-notas" class="vazio">
-      Nenhuma nota capturada ainda. Abra a Vida Acadêmica na Adalove com esta
-      extensão instalada.
-    </p>
-    <button id="botao-limpar-simulacao" class="secundario oculto">Limpar simulação</button>
-
-    <fieldset class="reverso">
-      <legend>Quanto preciso tirar?</legend>
-      <label>
-        Na avaliação
-        <select id="reverso-atividade"></select>
-      </label>
-      <label>
-        para fechar com média
-        <!-- text + inputmode decimal + máscara no popup.js: o type=number
-             engolia a vírgula em alguns locales. -->
-        <input type="text" inputmode="decimal" maxlength="4" id="reverso-media" value="6" />
-      </label>
-      <p id="reverso-resultado" class="resultado"></p>
-    </fieldset>
-  </section>
-
-  <!-- Autodiagnóstico: estado do service worker + alerta de versão antiga. -->
-  <p id="diagnostico" class="sutil"></p>
-  <p class="credito">Feito por Vinícius</p>
+  <footer class="rodape">
+    <!-- Autodiagnóstico: estado do service worker + alerta de versão antiga. -->
+    <p id="diagnostico" class="sutil"></p>
+    <p class="credito">Desenvolvido por Vinicius Ferreira</p>
+  </footer>
 
   <!-- Módulos puros primeiro (expõem globais), popup.js por último os usa. -->
   <script src="normalize.js"></script>
   <script src="export.js"></script>
+  <script src="captura.js"></script>
   <script src="notas.js"></script>
   <script src="xlsx.js"></script>
   <script src="popup.js"></script>
